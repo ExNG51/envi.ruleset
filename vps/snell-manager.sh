@@ -15,7 +15,7 @@
 # ==============================================================================
 
 set +e
-set -Euo pipefail
+set -uo pipefail
 
 SCRIPT_VERSION="2026.05.17-r12"
 SNELL_VERSION_DEFAULT="5.0.1"
@@ -68,6 +68,13 @@ UI_RETURN_TO_MENU=130
 RETURN_TO_MENU="${UI_RETURN_TO_MENU}"
 UNINSTALL_MODE_STANDARD="standard"
 UNINSTALL_MODE_PURGE="purge"
+readonly SCRIPT_VERSION SNELL_VERSION_DEFAULT SNELL_V4_VERSION \
+         SNELL_PORT_DEFAULT SNELL_DNS_DEFAULT SNELL_OBFS_HOST_DEFAULT \
+         SNELL_CONFIG_DIR SNELL_CONFIG_FILE OLD_SNELL_CONFIG_FILE \
+         OLD_SNELL_VERSION_FILE SNELL_VERSION_FILE SNELL_BINARY_PATH \
+         SNELL_SERVICE_FILE OLD_SNELL_SERVICE_FILE SNELL_SYSCTL_FILE \
+         UNINSTALL_MODE_STANDARD UNINSTALL_MODE_PURGE \
+         UI_RETURN_TO_MENU RETURN_TO_MENU UI_TITLE_WIDTH UI_KV_LABEL_WIDTH
 
 ui_init_colors() {
     UI_COLOR_RESET='\033[0m'
@@ -309,14 +316,6 @@ ui_run_menu_action() {
     esac
 }
 
-print_title() { ui_render_title; }
-print_section() { ui_section "$@"; }
-print_success() { ui_ok "$@"; }
-print_warn() { ui_warn "$@"; }
-print_error() { ui_error "$@"; }
-print_info() { ui_info "$@"; }
-print_dim() { ui_dim "$@"; }
-
 is_cancel_input() {
     case "${1:-}" in
         q|Q) return 0 ;;
@@ -344,11 +343,6 @@ ui_menu_footer() {
     ui_dim "主菜单：输入 0 退出脚本。子菜单：输入 0 返回上一级。"
     ui_dim "普通输入：输入 q 取消当前操作。"
 }
-
-print_input_hint() { ui_input_hint; }
-print_default_hint() { ui_default_hint; }
-print_submenu_hint() { ui_submenu_hint; }
-print_menu_footer() { ui_menu_footer; }
 
 show_help() {
     cat <<'EOF'
@@ -383,19 +377,6 @@ init_prompt_input() {
 read_prompt() {
     UI_PROMPT_FD="${PROMPT_FD}"
     ui_read_raw "$@"
-}
-
-read_secret() {
-    local __target="$1" __prompt="$2" __value
-    UI_PROMPT_FD="${PROMPT_FD}"
-    if ! IFS= read -r -s -u "${UI_PROMPT_FD}" -p "${__prompt}" __value; then
-        printf '\n' >&2
-        ui_error "无法读取密钥输入。"
-        exit 1
-    fi
-    printf '\n'
-    __value="${__value//$'\r'/}"
-    printf -v "${__target}" '%s' "${__value}"
 }
 
 read_prompt_or_cancel() {
@@ -1938,7 +1919,7 @@ get_server_ip() {
 }
 
 show_client_config() {
-    local pause_after="${1:-false}" port psk ipv6 dns obfs obfs_host tfo protocol_version binary_version server_ip host client_line
+    local pause_after="${1:-false}" port psk ipv6 dns obfs obfs_host tfo protocol_version binary_version server_ip host client_line psk_display
     ui_section "当前配置"
     if [ ! -f "${SNELL_CONFIG_FILE}" ]; then
         ui_warn "尚未安装或尚未生成 Snell 配置。"
@@ -1950,6 +1931,10 @@ show_client_config() {
 
     port="$(get_config_port || echo "unknown")"
     psk="$(get_config_psk)"
+    psk_display="${psk}"
+    if [ ! -t 1 ] && [ -n "${psk}" ]; then
+        psk_display="***"
+    fi
     ipv6="$(get_config_ipv6)"
     dns="$(get_config_dns)"
     obfs="$(get_config_obfs)"
@@ -1972,7 +1957,7 @@ show_client_config() {
     ui_warn "下面会显示包含敏感凭据的客户端配置，请避免在共享屏幕、日志或工单中泄露。"
     ui_blank
     ui_info "Surge 配置片段："
-    client_line="${host} = snell, ${server_ip}, ${port}, psk=${psk}, version=${protocol_version:-5}, tfo=${tfo:-false}, reuse=true, ecn=true"
+    client_line="${host} = snell, ${server_ip}, ${port}, psk=${psk_display}, version=${protocol_version:-5}, tfo=${tfo:-false}, reuse=true, ecn=true"
     if [ "${obfs:-off}" != "off" ]; then
         client_line="${client_line}, obfs=${obfs}, obfs-host=${obfs_host}"
     fi
