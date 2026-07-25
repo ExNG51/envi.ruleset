@@ -1946,14 +1946,15 @@ install_or_reinstall_snell() {
     prompt_boolean ipv6 "是否启用 IPv6 监听？" "n" || return "$?"
     prompt_dns dns "${SNELL_DNS_DEFAULT}" || return "$?"
     prompt_boolean tfo "是否启用 TFO？" "n" || return "$?"
-    prompt_obfs obfs obfs_host "off" "" || return "$?"
     mode="${SNELL_MODE_DEFAULT}"
     dns_ip_preference="${SNELL_DNS_IP_PREFERENCE_DEFAULT}"
     if [ "${protocol_version}" = "6" ]; then
-        prompt_mode mode || return "$?"
-        prompt_dns_ip_preference dns_ip_preference || return "$?"
         obfs="off"
         obfs_host=""
+        prompt_mode mode || return "$?"
+        prompt_dns_ip_preference dns_ip_preference || return "$?"
+    else
+        prompt_obfs obfs obfs_host "off" "" || return "$?"
     fi
 
     show_config_change_summary "确认安装参数" "v${version}" "${port}" "${ipv6}" "${dns}" "${tfo}" "${obfs}" "${obfs_host}" "${protocol_version}" "${mode}" "${dns_ip_preference}"
@@ -2137,15 +2138,16 @@ modify_snell_config() {
     prompt_boolean ipv6 "是否启用 IPv6 监听？" "${current_ipv6:-false}" || return "$?"
     prompt_dns dns "${current_dns:-${SNELL_DNS_DEFAULT}}" || return "$?"
     prompt_boolean tfo "是否启用 TFO？" "${current_tfo:-false}" || return "$?"
-    prompt_obfs obfs obfs_host "${current_obfs:-off}" "${current_obfs_host:-}" || return "$?"
     protocol_version="${current_protocol:-5}"
     mode="${current_mode:-${SNELL_MODE_DEFAULT}}"
     dns_ip_preference="${current_dns_ip_preference:-${SNELL_DNS_IP_PREFERENCE_DEFAULT}}"
     if [ "${protocol_version}" = "6" ]; then
-        prompt_mode mode "${current_mode}" || return "$?"
-        prompt_dns_ip_preference dns_ip_preference "${current_dns_ip_preference}" || return "$?"
         obfs="off"
         obfs_host=""
+        prompt_mode mode "${current_mode}" || return "$?"
+        prompt_dns_ip_preference dns_ip_preference "${current_dns_ip_preference}" || return "$?"
+    else
+        prompt_obfs obfs obfs_host "${current_obfs:-off}" "${current_obfs_host:-}" || return "$?"
     fi
 
     show_config_change_summary "确认修改参数" "" "${port}" "${ipv6}" "${dns}" "${tfo}" "${obfs}" "${obfs_host}" "${protocol_version}" "${mode}" "${dns_ip_preference}"
