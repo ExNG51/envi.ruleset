@@ -20,6 +20,9 @@ set -uo pipefail
 SCRIPT_VERSION="2026.05.17-r12"
 SNELL_VERSION_DEFAULT="5.0.1"
 SNELL_V4_VERSION="4.1.1"
+SNELL_V6_VERSION="6.0.0rc"
+SNELL_MODE_DEFAULT="default"
+SNELL_DNS_IP_PREFERENCE_DEFAULT="default"
 SNELL_PORT_DEFAULT="16386"
 SNELL_DNS_DEFAULT="1.1.1.1, 9.9.9.9"
 SNELL_OBFS_HOST_DEFAULT="gateway.icloud.com"
@@ -61,6 +64,8 @@ LEGACY_OBFS="off"
 LEGACY_OBFS_HOST=""
 LEGACY_TFO="false"
 LEGACY_PROTOCOL_VERSION="5"
+LEGACY_MODE=""
+LEGACY_DNS_IP_PREFERENCE=""
 LEGACY_BINARY_VERSION="unknown"
 LEGACY_SERVICE_STATE="inactive"
 LEGACY_WAS_ACTIVE=false
@@ -69,6 +74,7 @@ RETURN_TO_MENU="${UI_RETURN_TO_MENU}"
 UNINSTALL_MODE_STANDARD="standard"
 UNINSTALL_MODE_PURGE="purge"
 readonly SCRIPT_VERSION SNELL_VERSION_DEFAULT SNELL_V4_VERSION \
+         SNELL_V6_VERSION SNELL_MODE_DEFAULT SNELL_DNS_IP_PREFERENCE_DEFAULT \
          SNELL_PORT_DEFAULT SNELL_DNS_DEFAULT SNELL_OBFS_HOST_DEFAULT \
          SNELL_CONFIG_DIR SNELL_CONFIG_FILE OLD_SNELL_CONFIG_FILE \
          OLD_SNELL_VERSION_FILE SNELL_VERSION_FILE SNELL_BINARY_PATH \
@@ -594,6 +600,20 @@ validate_obfs_host() {
     [[ "${host}" =~ ^[A-Za-z0-9._-]+$ ]]
 }
 
+validate_snell_mode() {
+    case "$1" in
+        default|unshaped|unsafe-raw) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+validate_dns_ip_preference() {
+    case "$1" in
+        default|prefer-ipv4|prefer-ipv6|ipv4-only|ipv6-only) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 append_report_item() {
     local __var_name="$1" item="$2"
     local current_value="${!__var_name:-}"
@@ -618,7 +638,7 @@ append_report_item_once() {
 
 validate_protocol_version() {
     case "$1" in
-        4|5) return 0 ;;
+        4|5|6) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -738,6 +758,8 @@ get_config_obfs() { read_ini_value "obfs" "${SNELL_CONFIG_FILE}" || echo "off"; 
 get_config_obfs_host() { read_ini_value "obfs-host" "${SNELL_CONFIG_FILE}" || true; }
 get_config_tfo() { read_ini_value "tfo" "${SNELL_CONFIG_FILE}" || echo "false"; }
 get_config_protocol_version() { read_ini_value "version" "${SNELL_CONFIG_FILE}" || true; }
+get_config_mode() { read_ini_value "mode" "${SNELL_CONFIG_FILE}" || echo "${SNELL_MODE_DEFAULT}"; }
+get_config_dns_ip_preference() { read_ini_value "dns-ip-preference" "${SNELL_CONFIG_FILE}" || echo "${SNELL_DNS_IP_PREFERENCE_DEFAULT}"; }
 
 get_installed_binary_version() {
     if [ -f "${SNELL_VERSION_FILE}" ]; then
@@ -1044,6 +1066,11 @@ read_legacy_config() {
     fi
     LEGACY_PROTOCOL_VERSION="${LEGACY_PROTOCOL_VERSION:-5}"
 
+    if [ "${LEGACY_PROTOCOL_VERSION}" = "6" ]; then
+        LEGACY_MODE="$(read_ini_value "mode" "${OLD_SNELL_CONFIG_FILE}" || echo "${SNELL_MODE_DEFAULT}")"
+        LEGACY_DNS_IP_PREFERENCE="$(read_ini_value "dns-ip-preference" "${OLD_SNELL_CONFIG_FILE}" || echo "${SNELL_DNS_IP_PREFERENCE_DEFAULT}")"
+    fi
+
     if [ "${LEGACY_OBFS}" != "off" ] && [ -z "${LEGACY_OBFS_HOST}" ]; then
         LEGACY_OBFS_HOST="${SNELL_OBFS_HOST_DEFAULT}"
     fi
@@ -1074,6 +1101,10 @@ show_legacy_takeover_plan() {
     ui_kv "IPv6" "${LEGACY_IPV6}"
     ui_kv "TFO" "${LEGACY_TFO}"
     ui_kv "obfs" "${LEGACY_OBFS}"
+    if [ "${LEGACY_PROTOCOL_VERSION}" = "6" ]; then
+        ui_kv "mode" "${LEGACY_MODE}"
+        ui_kv "dns-ip-preference" "${LEGACY_DNS_IP_PREFERENCE}"
+    fi
     ui_kv "新配置" "${SNELL_CONFIG_FILE}"
     ui_kv "新服务" "${SNELL_SERVICE_FILE}"
     ui_blank
@@ -1093,7 +1124,9 @@ write_config_from_legacy() {
         "${LEGACY_OBFS:-off}" \
         "${LEGACY_OBFS_HOST:-}" \
         "${LEGACY_TFO:-false}" \
-        "${LEGACY_PROTOCOL_VERSION:-5}" || return 1
+        "${LEGACY_PROTOCOL_VERSION:-5}" \
+        "${LEGACY_MODE:-${SNELL_MODE_DEFAULT}}" \
+        "${LEGACY_DNS_IP_PREFERENCE:-${SNELL_DNS_IP_PREFERENCE_DEFAULT}}" || return 1
     if [ -n "${LEGACY_BINARY_VERSION}" ] && [ "${LEGACY_BINARY_VERSION}" != "unknown" ]; then
         printf '%s\n' "${LEGACY_BINARY_VERSION}" | atomic_replace_file "${SNELL_VERSION_FILE}" 644 || return 1
     fi
@@ -1371,8 +1404,9 @@ choose_snell_version() {
     ui_print "请选择 Snell Server 版本："
     ui_blank
     ui_menu_item 1 "v${SNELL_VERSION_DEFAULT}（v5）"
-    ui_menu_item 2 "v${SNELL_V4_VERSION}（v4）"
-    ui_menu_item 3 "手动输入版本号"
+    ui_menu_item 2 "v${SNELL_V6_VERSION}（v6 RC）"
+    ui_menu_item 3 "v${SNELL_V4_VERSION}（v4）"
+    ui_menu_item 4 "手动输入版本号"
     ui_menu_item 0 "返回上一级"
     while true; do
         ui_blank
@@ -1380,8 +1414,14 @@ choose_snell_version() {
         choice="${choice:-1}"
         case "${choice}" in
             1) printf -v "${var_name}" '%s' "${SNELL_VERSION_DEFAULT}"; return 0 ;;
-            2) printf -v "${var_name}" '%s' "${SNELL_V4_VERSION}"; return 0 ;;
-            3)
+            2)
+                if [ "${ARCH}" = "armv7l" ]; then
+                    ui_error "Snell v6 不支持 armv7l 架构（仅 amd64/i386/aarch64）。"
+                    continue
+                fi
+                printf -v "${var_name}" '%s' "${SNELL_V6_VERSION}"; return 0 ;;
+            3) printf -v "${var_name}" '%s' "${SNELL_V4_VERSION}"; return 0 ;;
+            4)
                 ui_blank
                 read_prompt_or_cancel selected_version "请输入版本号（例如 5.0.1，q 取消）： " || return "$?"
                 selected_version="$(normalize_version "${selected_version}")"
@@ -1389,7 +1429,7 @@ choose_snell_version() {
                 printf -v "${var_name}" '%s' "${selected_version}"
                 return 0
                 ;;
-            *) ui_error "无效选项，请输入 1、2 或 3。" ;;
+            *) ui_error "无效选项，请输入 1、2、3 或 4。" ;;
         esac
     done
 }
@@ -1401,10 +1441,11 @@ choose_update_version() {
 
     ui_print "请选择更新目标："
     ui_blank
-    ui_menu_item 1 "更新到默认稳定版本 v${SNELL_VERSION_DEFAULT}"
-    ui_menu_item 2 "指定版本更新"
+    ui_menu_item 1 "更新到默认稳定版本 v${SNELL_VERSION_DEFAULT}（v5）"
+    ui_menu_item 2 "更新到 v6 RC 版本 v${SNELL_V6_VERSION}"
+    ui_menu_item 3 "指定版本更新"
     if [ "${current_major}" = "4" ]; then
-        ui_menu_item 3 "从 v4 升级到 v5 默认稳定版本"
+        ui_menu_item 4 "从 v4 升级到 v5 默认稳定版本"
     fi
     ui_menu_item 0 "返回上一级"
     ui_blank
@@ -1417,6 +1458,12 @@ choose_update_version() {
         case "${choice}" in
             1) printf -v "${var_name}" '%s' "${SNELL_VERSION_DEFAULT}"; return 0 ;;
             2)
+                if [ "${ARCH}" = "armv7l" ]; then
+                    ui_error "Snell v6 不支持 armv7l 架构（仅 amd64/i386/aarch64）。"
+                    continue
+                fi
+                printf -v "${var_name}" '%s' "${SNELL_V6_VERSION}"; return 0 ;;
+            3)
                 ui_blank
                 read_prompt_or_cancel target_input "请输入目标版本号（例如 5.0.1，q 取消）： " || return "$?"
                 target_input="$(normalize_version "${target_input}")"
@@ -1424,7 +1471,7 @@ choose_update_version() {
                 printf -v "${var_name}" '%s' "${target_input}"
                 return 0
                 ;;
-            3)
+            4)
                 if [ "${current_major}" = "4" ]; then
                     printf -v "${var_name}" '%s' "${SNELL_VERSION_DEFAULT}"
                     return 0
@@ -1542,8 +1589,61 @@ prompt_obfs() {
     printf -v "${host_var}" '%s' "${obfs_host_value}"
 }
 
+prompt_mode() {
+    local var_name="$1" current_value="${2:-${SNELL_MODE_DEFAULT}}" choice
+    ui_print "请选择 Snell v6 mode 设置："
+    ui_blank
+    ui_menu_item 1 "default（默认：混淆 + AES 加密）"
+    ui_menu_item 2 "unshaped（禁用混淆仅 AES，吞吐 +10%，等效 v3）"
+    ui_menu_item 3 "unsafe-raw（禁用加密和混淆，仅限安全网络环境）"
+    ui_menu_item 0 "返回上一级"
+    while true; do
+        ui_blank
+        read_menu_choice choice "请输入选项编号（当前 ${current_value}，回车保持当前值，0 返回，q 取消）： " || return "$?"
+        if [ -z "${choice}" ]; then
+            printf -v "${var_name}" '%s' "${current_value}"
+            return 0
+        fi
+        case "${choice}" in
+            1) printf -v "${var_name}" '%s' "default"; return 0 ;;
+            2) printf -v "${var_name}" '%s' "unshaped"; return 0 ;;
+            3) printf -v "${var_name}" '%s' "unsafe-raw"; return 0 ;;
+            *) ui_error "无效选项，请输入 1、2 或 3。" ;;
+        esac
+    done
+}
+
+prompt_dns_ip_preference() {
+    local var_name="$1" current_value="${2:-${SNELL_DNS_IP_PREFERENCE_DEFAULT}}" choice
+    ui_print "请选择 dns-ip-preference 设置："
+    ui_blank
+    ui_menu_item 1 "default（默认）"
+    ui_menu_item 2 "prefer-ipv4（优先 IPv4）"
+    ui_menu_item 3 "prefer-ipv6（优先 IPv6）"
+    ui_menu_item 4 "ipv4-only（仅 IPv4）"
+    ui_menu_item 5 "ipv6-only（仅 IPv6）"
+    ui_menu_item 0 "返回上一级"
+    while true; do
+        ui_blank
+        read_menu_choice choice "请输入选项编号（当前 ${current_value}，回车保持当前值，0 返回，q 取消）： " || return "$?"
+        if [ -z "${choice}" ]; then
+            printf -v "${var_name}" '%s' "${current_value}"
+            return 0
+        fi
+        case "${choice}" in
+            1) printf -v "${var_name}" '%s' "default"; return 0 ;;
+            2) printf -v "${var_name}" '%s' "prefer-ipv4"; return 0 ;;
+            3) printf -v "${var_name}" '%s' "prefer-ipv6"; return 0 ;;
+            4) printf -v "${var_name}" '%s' "ipv4-only"; return 0 ;;
+            5) printf -v "${var_name}" '%s' "ipv6-only"; return 0 ;;
+            *) ui_error "无效选项，请输入 1 到 5。" ;;
+        esac
+    done
+}
+
 show_config_change_summary() {
     local title="$1" version_label="$2" port="$3" ipv6="$4" dns="$5" tfo="$6" obfs="$7" obfs_host="$8"
+    local protocol_version="${9:-}" mode="${10:-}" dns_ip_preference="${11:-}"
     ui_section "${title}"
     if [ -n "${version_label}" ]; then
         ui_kv "版本" "${version_label}"
@@ -1556,13 +1656,19 @@ show_config_change_summary() {
     if [ "${obfs}" != "off" ]; then
         ui_kv "obfs-host" "${obfs_host}"
     fi
+    if [ "${protocol_version}" = "6" ]; then
+        ui_kv "mode" "${mode}"
+        ui_kv "dns-ip-preference" "${dns_ip_preference}"
+    fi
     ui_blank
     ui_warn "确认后将写入配置并重启 snell 服务；PSK 不会在摘要中显示。"
 }
 
 build_listen_value() {
-    local port="$1" ipv6="$2"
-    if [ "${ipv6}" = "true" ]; then
+    local port="$1" ipv6="$2" protocol_version="${3:-}"
+    if [ "${protocol_version}" = "6" ] && [ "${ipv6}" = "true" ]; then
+        echo "0.0.0.0:${port},[::]:${port}"
+    elif [ "${ipv6}" = "true" ]; then
         echo "::0:${port}"
     else
         echo "0.0.0.0:${port}"
@@ -1604,6 +1710,14 @@ verify_archive_checksum() {
 download_and_install_snell_binary() (
     local download_version="$1" download_url temp_dir archive_path
     download_version="$(normalize_version "${download_version}")"
+
+    local major_version
+    major_version="$(snell_major_version "${download_version}")"
+    if [ "${major_version}" = "6" ] && [ "${ARCH}" = "armv7l" ]; then
+        ui_error "Snell v6 不支持 armv7l 架构（仅 amd64/i386/aarch64）。"
+        return 1
+    fi
+
     download_url="https://dl.nssurge.com/snell/snell-server-v${download_version}-linux-${ARCH}.zip"
     temp_dir="$(mktemp -d)" || return 1
     archive_path="${temp_dir}/snell-server.zip"
@@ -1635,6 +1749,7 @@ download_and_install_snell_binary() (
 
 write_snell_config() {
     local port="$1" psk="$2" ipv6="$3" dns="$4" obfs="$5" obfs_host="$6" tfo="$7" protocol_version="$8" listen
+    local mode="${9:-${SNELL_MODE_DEFAULT}}" dns_ip_preference="${10:-${SNELL_DNS_IP_PREFERENCE_DEFAULT}}"
     validate_port "${port}" || { ui_error "配置写入失败：端口无效。"; return 1; }
     validate_psk "${psk}" || { ui_error "配置写入失败：PSK 无效。"; return 1; }
     validate_boolean_value "${ipv6}" || { ui_error "配置写入失败：IPv6 设置无效。"; return 1; }
@@ -1642,13 +1757,17 @@ write_snell_config() {
     validate_obfs_mode "${obfs}" || { ui_error "配置写入失败：obfs 无效。"; return 1; }
     validate_boolean_value "${tfo}" || { ui_error "配置写入失败：TFO 设置无效。"; return 1; }
     validate_protocol_version "${protocol_version}" || { ui_error "配置写入失败：协议版本无效。"; return 1; }
+    if [ "${protocol_version}" = "6" ]; then
+        validate_snell_mode "${mode}" || { ui_error "配置写入失败：mode 无效。"; return 1; }
+        validate_dns_ip_preference "${dns_ip_preference}" || { ui_error "配置写入失败：dns-ip-preference 无效。"; return 1; }
+    fi
     if [ "${obfs}" != "off" ]; then
         validate_obfs_host "${obfs_host}" || { ui_error "配置写入失败：obfs-host 无效。"; return 1; }
     fi
 
     mkdir -p "${SNELL_CONFIG_DIR}"
     [ -f "${SNELL_CONFIG_FILE}" ] && backup_file "${SNELL_CONFIG_FILE}"
-    listen="$(build_listen_value "${port}" "${ipv6}")"
+    listen="$(build_listen_value "${port}" "${ipv6}" "${protocol_version}")"
 
     {
         printf '%s\n' "[snell-server]"
@@ -1662,6 +1781,10 @@ write_snell_config() {
         fi
         printf 'tfo = %s\n' "${tfo}"
         printf 'version = %s\n' "${protocol_version}"
+        if [ "${protocol_version}" = "6" ]; then
+            printf 'mode = %s\n' "${mode}"
+            printf 'dns-ip-preference = %s\n' "${dns_ip_preference}"
+        fi
     } | atomic_replace_file "${SNELL_CONFIG_FILE}" 600 || return 1
     ui_ok "Snell 配置已写入 ${SNELL_CONFIG_FILE}。"
 }
@@ -1815,7 +1938,7 @@ install_or_reinstall_snell() {
         fi
     fi
 
-    local version protocol_version port psk ipv6 dns obfs obfs_host tfo
+    local version protocol_version port psk ipv6 dns obfs obfs_host tfo mode dns_ip_preference
     choose_snell_version version || return "$?"
     protocol_version="$(snell_major_version "${version}")"
     prompt_port port "${SNELL_PORT_DEFAULT}" || return "$?"
@@ -1824,8 +1947,16 @@ install_or_reinstall_snell() {
     prompt_dns dns "${SNELL_DNS_DEFAULT}" || return "$?"
     prompt_boolean tfo "是否启用 TFO？" "n" || return "$?"
     prompt_obfs obfs obfs_host "off" "" || return "$?"
+    mode="${SNELL_MODE_DEFAULT}"
+    dns_ip_preference="${SNELL_DNS_IP_PREFERENCE_DEFAULT}"
+    if [ "${protocol_version}" = "6" ]; then
+        prompt_mode mode || return "$?"
+        prompt_dns_ip_preference dns_ip_preference || return "$?"
+        obfs="off"
+        obfs_host=""
+    fi
 
-    show_config_change_summary "确认安装参数" "v${version}" "${port}" "${ipv6}" "${dns}" "${tfo}" "${obfs}" "${obfs_host}"
+    show_config_change_summary "确认安装参数" "v${version}" "${port}" "${ipv6}" "${dns}" "${tfo}" "${obfs}" "${obfs_host}" "${protocol_version}" "${mode}" "${dns_ip_preference}"
     ui_blank
     confirm_yes_no "确认写入配置并启动服务？" "y"
     confirm_rc=$?
@@ -1857,7 +1988,7 @@ install_or_reinstall_snell() {
             "${service_backup}"
         return 1
     }
-    write_snell_config "${port}" "${psk}" "${ipv6}" "${dns}" "${obfs}" "${obfs_host}" "${tfo}" "${protocol_version}" || {
+    write_snell_config "${port}" "${psk}" "${ipv6}" "${dns}" "${obfs}" "${obfs_host}" "${tfo}" "${protocol_version}" "${mode}" "${dns_ip_preference}" || {
         handle_snell_install_failure \
             "Snell 配置写入失败。" \
             "${is_overwrite_install}" \
@@ -1919,7 +2050,7 @@ get_server_ip() {
 }
 
 show_client_config() {
-    local pause_after="${1:-false}" port psk ipv6 dns obfs obfs_host tfo protocol_version binary_version server_ip host client_line psk_display
+    local pause_after="${1:-false}" port psk ipv6 dns obfs obfs_host tfo protocol_version binary_version server_ip host client_line psk_display mode dns_ip_preference
     ui_section "当前配置"
     if [ ! -f "${SNELL_CONFIG_FILE}" ]; then
         ui_warn "尚未安装或尚未生成 Snell 配置。"
@@ -1941,6 +2072,8 @@ show_client_config() {
     obfs_host="$(get_config_obfs_host)"
     tfo="$(get_config_tfo)"
     protocol_version="$(get_config_protocol_version)"
+    mode="$(get_config_mode)"
+    dns_ip_preference="$(get_config_dns_ip_preference)"
     binary_version="$(get_installed_binary_version)"
     server_ip="$(get_server_ip)"
     host="$(hostname 2>/dev/null || echo snell)"
@@ -1953,6 +2086,10 @@ show_client_config() {
     ui_kv "TFO" "${tfo:-false}"
     ui_kv "obfs" "${obfs:-off}"
     ui_kv "DNS" "${dns:-未设置}"
+    if [ "${protocol_version:-5}" = "6" ]; then
+        ui_kv "mode" "${mode}"
+        ui_kv "dns-ip-preference" "${dns_ip_preference}"
+    fi
     ui_blank
     ui_warn "下面会显示包含敏感凭据的客户端配置，请避免在共享屏幕、日志或工单中泄露。"
     ui_blank
@@ -1960,6 +2097,9 @@ show_client_config() {
     client_line="${host} = snell, ${server_ip}, ${port}, psk=${psk_display}, version=${protocol_version:-5}, tfo=${tfo:-false}, reuse=true, ecn=true"
     if [ "${obfs:-off}" != "off" ]; then
         client_line="${client_line}, obfs=${obfs}, obfs-host=${obfs_host}"
+    fi
+    if [ "${protocol_version:-5}" = "6" ]; then
+        client_line="${client_line}, mode=${mode}"
     fi
     ui_print "${client_line}"
 
@@ -1978,8 +2118,8 @@ modify_snell_config() {
         return
     fi
 
-    local current_port current_psk current_ipv6 current_dns current_obfs current_obfs_host current_tfo current_protocol
-    local port psk ipv6 dns obfs obfs_host tfo protocol_version
+    local current_port current_psk current_ipv6 current_dns current_obfs current_obfs_host current_tfo current_protocol current_mode current_dns_ip_preference
+    local port psk ipv6 dns obfs obfs_host tfo protocol_version mode dns_ip_preference
     local confirm_rc config_backup new_port_for_validation
     current_port="$(get_config_port || echo "${SNELL_PORT_DEFAULT}")"
     current_psk="$(get_config_psk)"
@@ -1989,6 +2129,8 @@ modify_snell_config() {
     current_obfs_host="$(get_config_obfs_host)"
     current_tfo="$(get_config_tfo)"
     current_protocol="$(get_config_protocol_version)"
+    current_mode="$(get_config_mode)"
+    current_dns_ip_preference="$(get_config_dns_ip_preference)"
 
     prompt_port port "${current_port}" || return "$?"
     prompt_psk psk "${current_psk}" || return "$?"
@@ -1997,8 +2139,16 @@ modify_snell_config() {
     prompt_boolean tfo "是否启用 TFO？" "${current_tfo:-false}" || return "$?"
     prompt_obfs obfs obfs_host "${current_obfs:-off}" "${current_obfs_host:-}" || return "$?"
     protocol_version="${current_protocol:-5}"
+    mode="${current_mode:-${SNELL_MODE_DEFAULT}}"
+    dns_ip_preference="${current_dns_ip_preference:-${SNELL_DNS_IP_PREFERENCE_DEFAULT}}"
+    if [ "${protocol_version}" = "6" ]; then
+        prompt_mode mode "${current_mode}" || return "$?"
+        prompt_dns_ip_preference dns_ip_preference "${current_dns_ip_preference}" || return "$?"
+        obfs="off"
+        obfs_host=""
+    fi
 
-    show_config_change_summary "确认修改参数" "" "${port}" "${ipv6}" "${dns}" "${tfo}" "${obfs}" "${obfs_host}"
+    show_config_change_summary "确认修改参数" "" "${port}" "${ipv6}" "${dns}" "${tfo}" "${obfs}" "${obfs_host}" "${protocol_version}" "${mode}" "${dns_ip_preference}"
     ui_blank
     confirm_yes_no "确认写入配置并重启服务？" "y"
     confirm_rc=$?
@@ -2022,7 +2172,7 @@ modify_snell_config() {
         return 1
     fi
 
-    if ! write_snell_config "${port}" "${psk}" "${ipv6}" "${dns}" "${obfs}" "${obfs_host}" "${tfo}" "${protocol_version}"; then
+    if ! write_snell_config "${port}" "${psk}" "${ipv6}" "${dns}" "${obfs}" "${obfs_host}" "${tfo}" "${protocol_version}" "${mode}" "${dns_ip_preference}"; then
         ui_error "新配置写入失败，原配置未完成替换。"
         pause_screen
         return 1
@@ -2051,7 +2201,7 @@ modify_snell_config() {
 }
 
 update_config_protocol_version() {
-    local target_version="$1" protocol_version port psk ipv6 dns obfs obfs_host tfo
+    local target_version="$1" protocol_version port psk ipv6 dns obfs obfs_host tfo mode dns_ip_preference
     [ -f "${SNELL_CONFIG_FILE}" ] || return 0
     protocol_version="$(snell_major_version "${target_version}")"
     port="$(get_config_port || echo "${SNELL_PORT_DEFAULT}")"
@@ -2061,7 +2211,13 @@ update_config_protocol_version() {
     obfs="$(get_config_obfs)"
     obfs_host="$(get_config_obfs_host)"
     tfo="$(get_config_tfo)"
-    write_snell_config "${port}" "${psk}" "${ipv6:-false}" "${dns:-${SNELL_DNS_DEFAULT}}" "${obfs:-off}" "${obfs_host:-}" "${tfo:-false}" "${protocol_version}"
+    mode="$(get_config_mode)"
+    dns_ip_preference="$(get_config_dns_ip_preference)"
+    if [ "${protocol_version}" = "6" ]; then
+        obfs="off"
+        obfs_host=""
+    fi
+    write_snell_config "${port}" "${psk}" "${ipv6:-false}" "${dns:-${SNELL_DNS_DEFAULT}}" "${obfs:-off}" "${obfs_host:-}" "${tfo:-false}" "${protocol_version}" "${mode}" "${dns_ip_preference}"
 }
 
 rollback_snell_update() {
