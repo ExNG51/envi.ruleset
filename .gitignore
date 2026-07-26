@@ -1,2 +1,6 @@
 docs/
-tests/
+tests/*
+!tests/test_snell_manager.py
+!tests/vps/
+tests/vps/*
+!tests/vps/test_snell_manager_ui.sh
