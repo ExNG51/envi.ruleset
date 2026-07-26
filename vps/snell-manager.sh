@@ -76,11 +76,16 @@ UNINSTALL_MODE_PURGE="purge"
 readonly SCRIPT_VERSION SNELL_VERSION_DEFAULT SNELL_V4_VERSION \
          SNELL_V6_VERSION SNELL_MODE_DEFAULT SNELL_DNS_IP_PREFERENCE_DEFAULT \
          SNELL_PORT_DEFAULT SNELL_DNS_DEFAULT SNELL_OBFS_HOST_DEFAULT \
-         SNELL_CONFIG_DIR SNELL_CONFIG_FILE OLD_SNELL_CONFIG_FILE \
-         OLD_SNELL_VERSION_FILE SNELL_VERSION_FILE SNELL_BINARY_PATH \
-         SNELL_SERVICE_FILE OLD_SNELL_SERVICE_FILE SNELL_SYSCTL_FILE \
          UNINSTALL_MODE_STANDARD UNINSTALL_MODE_PURGE \
          UI_RETURN_TO_MENU RETURN_TO_MENU UI_TITLE_WIDTH UI_KV_LABEL_WIDTH
+
+freeze_snell_paths() {
+    readonly SNELL_CONFIG_DIR SNELL_CONFIG_FILE \
+             OLD_SNELL_CONFIG_FILE OLD_SNELL_VERSION_FILE \
+             SNELL_VERSION_FILE SNELL_BINARY_PATH \
+             SNELL_SERVICE_FILE OLD_SNELL_SERVICE_FILE \
+             SNELL_SYSCTL_FILE
+}
 
 ui_init_colors() {
     UI_COLOR_RESET='\033[0m'
@@ -221,19 +226,25 @@ ui_read_or_cancel() {
     fi
 }
 
-ui_read_secret_or_cancel() {
-    local __target="$1" __prompt="$2" __value
-    if ! IFS= read -r -s -u "${UI_PROMPT_FD}" -p "${__prompt}" __value; then
+ui_read_secret_raw() {
+    local __secret_target="$1" __secret_prompt="$2" __raw_value
+    if ! IFS= read -r -s -u "${UI_PROMPT_FD}" -p "${__secret_prompt}" __raw_value; then
         printf '\n' >&2
         ui_error "无法读取密钥输入。"
         exit 1
     fi
     printf '\n'
-    __value="${__value//$'\r'/}"
-    if ui_is_cancel "${__value}"; then
+    __raw_value="${__raw_value//$'\r'/}"
+    printf -v "${__secret_target}" '%s' "${__raw_value}"
+}
+
+ui_read_secret_or_cancel() {
+    local __target="$1" __prompt="$2" __secret_value
+    ui_read_secret_raw __secret_value "${__prompt}"
+    if ui_is_cancel "${__secret_value}"; then
         return "${UI_RETURN_TO_MENU}"
     fi
-    printf -v "${__target}" '%s' "${__value}"
+    printf -v "${__target}" '%s' "${__secret_value}"
 }
 
 ui_read_main_menu_choice() {
@@ -383,6 +394,11 @@ init_prompt_input() {
 read_prompt() {
     UI_PROMPT_FD="${PROMPT_FD}"
     ui_read_raw "$@"
+}
+
+read_secret() {
+    UI_PROMPT_FD="${PROMPT_FD}"
+    ui_read_secret_raw "$@"
 }
 
 read_prompt_or_cancel() {
@@ -1067,12 +1083,16 @@ read_legacy_config() {
     LEGACY_PROTOCOL_VERSION="${LEGACY_PROTOCOL_VERSION:-5}"
 
     if [ "${LEGACY_PROTOCOL_VERSION}" = "6" ]; then
+        LEGACY_OBFS="off"
+        LEGACY_OBFS_HOST=""
         LEGACY_MODE="$(read_ini_value "mode" "${OLD_SNELL_CONFIG_FILE}" || echo "${SNELL_MODE_DEFAULT}")"
         LEGACY_DNS_IP_PREFERENCE="$(read_ini_value "dns-ip-preference" "${OLD_SNELL_CONFIG_FILE}" || echo "${SNELL_DNS_IP_PREFERENCE_DEFAULT}")"
-    fi
-
-    if [ "${LEGACY_OBFS}" != "off" ] && [ -z "${LEGACY_OBFS_HOST}" ]; then
-        LEGACY_OBFS_HOST="${SNELL_OBFS_HOST_DEFAULT}"
+    else
+        LEGACY_MODE=""
+        LEGACY_DNS_IP_PREFERENCE=""
+        if [ "${LEGACY_OBFS}" != "off" ] && [ -z "${LEGACY_OBFS_HOST}" ]; then
+            LEGACY_OBFS_HOST="${SNELL_OBFS_HOST_DEFAULT}"
+        fi
     fi
 
     if [ -f "${OLD_SNELL_VERSION_FILE}" ]; then
@@ -1754,9 +1774,13 @@ write_snell_config() {
     validate_psk "${psk}" || { ui_error "配置写入失败：PSK 无效。"; return 1; }
     validate_boolean_value "${ipv6}" || { ui_error "配置写入失败：IPv6 设置无效。"; return 1; }
     validate_dns "${dns}" || { ui_error "配置写入失败：DNS 无效。"; return 1; }
+    validate_protocol_version "${protocol_version}" || { ui_error "配置写入失败：协议版本无效。"; return 1; }
+    if [ "${protocol_version}" = "6" ]; then
+        obfs="off"
+        obfs_host=""
+    fi
     validate_obfs_mode "${obfs}" || { ui_error "配置写入失败：obfs 无效。"; return 1; }
     validate_boolean_value "${tfo}" || { ui_error "配置写入失败：TFO 设置无效。"; return 1; }
-    validate_protocol_version "${protocol_version}" || { ui_error "配置写入失败：协议版本无效。"; return 1; }
     if [ "${protocol_version}" = "6" ]; then
         validate_snell_mode "${mode}" || { ui_error "配置写入失败：mode 无效。"; return 1; }
         validate_dns_ip_preference "${dns_ip_preference}" || { ui_error "配置写入失败：dns-ip-preference 无效。"; return 1; }
@@ -2770,6 +2794,7 @@ parse_arguments() {
 }
 
 main() {
+    freeze_snell_paths
     ui_init_colors
     init_prompt_input
     parse_arguments "$@"
