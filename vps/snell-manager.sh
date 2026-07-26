@@ -4,7 +4,7 @@
 # ------------------------------------------------------------------------------
 # 作用：
 #   - 安装、更新、配置、查询 Snell Server。
-#   - 支持 v5 / v4 / 手动指定版本安装与更新。
+#   - 支持 v4 / v5 / v6 RC 安装与更新，默认使用 v5 稳定版。
 #   - 兼容安全接管旧配置路径与旧 systemd 服务名。
 #   - 保持中文输出、清晰菜单、状态表格和低侵入系统修改。
 #
@@ -17,7 +17,7 @@
 set +e
 set -uo pipefail
 
-SCRIPT_VERSION="2026.05.17-r12"
+SCRIPT_VERSION="2026.07.25-r13"
 SNELL_VERSION_DEFAULT="5.0.1"
 SNELL_V4_VERSION="4.1.1"
 SNELL_V6_VERSION="6.0.0rc"
@@ -160,10 +160,6 @@ ui_kv() {
     padding=$((UI_KV_LABEL_WIDTH - width))
     ((padding < 1)) && padding=1
     printf '%s%*s%s\n' "${label}" "${padding}" "" "${value}"
-}
-
-ui_rule() {
-    printf '%s\n' "------------------------------------------------------------"
 }
 
 ui_clear() {
@@ -344,18 +340,6 @@ is_back_input() {
     [ "${1:-}" = "0" ]
 }
 
-ui_input_hint() {
-    ui_dim "普通输入：q 取消当前操作并返回上一级。"
-}
-
-ui_default_hint() {
-    ui_dim "回车使用默认值，q 取消。"
-}
-
-ui_submenu_hint() {
-    ui_dim "输入 0 返回上一级。"
-}
-
 ui_menu_footer() {
     ui_dim "主菜单：输入 0 退出脚本。子菜单：输入 0 返回上一级。"
     ui_dim "普通输入：输入 q 取消当前操作。"
@@ -509,10 +493,6 @@ ensure_snell_install_dependencies() {
     ui_ok "基础依赖已就绪。"
 }
 
-ensure_dependencies() {
-    ensure_snell_install_dependencies
-}
-
 has_runtime_port_probe_tool() {
     check_command_exists ss || check_command_exists netstat
 }
@@ -581,10 +561,16 @@ validate_single_line() {
 }
 
 validate_psk() {
-    local psk="$1"
+    local psk="$1" protocol_version="${2:-}" psk_length
     validate_single_line "${psk}" || return 1
     [ -n "${psk}" ] || return 1
-    [ "${#psk}" -le 256 ] || return 1
+    if [ "${protocol_version}" = "6" ]; then
+        local LC_ALL=C
+        psk_length="${#psk}"
+        [ "${psk_length}" -ge 12 ] && [ "${psk_length}" -le 255 ]
+    else
+        [ "${#psk}" -le 256 ]
+    fi
 }
 
 validate_dns() {
@@ -751,38 +737,130 @@ read_ini_value() {
             gsub(/^[[:space:]]+|[[:space:]]+$/, "", found_key)
             gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
             if (found_key == wanted_key) {
+                found = 1
                 print value
                 exit
             }
         }
+        END { exit found ? 0 : 1 }
     ' "${file}"
 }
 
+parse_listen_value() {
+    local __listen_value="$1" __port_target="$2" __ipv6_target="$3"
+    local __listen_address __listen_host __listen_port __first_port="" __has_ipv6=false
+    local -a __listen_addresses=()
+    local IFS=','
+
+    case "${__listen_value}" in
+        ,*|*,) return 1 ;;
+    esac
+
+    read -r -a __listen_addresses <<< "${__listen_value}"
+    [ "${#__listen_addresses[@]}" -gt 0 ] || return 1
+
+    for __listen_address in "${__listen_addresses[@]}"; do
+        __listen_address="${__listen_address#"${__listen_address%%[![:space:]]*}"}"
+        __listen_address="${__listen_address%"${__listen_address##*[![:space:]]}"}"
+        if [[ "${__listen_address}" =~ ^\[([^]]+)\]:([0-9]+)$ ]]; then
+            __listen_host="${BASH_REMATCH[1]}"
+            __listen_port="${BASH_REMATCH[2]}"
+            __has_ipv6=true
+        elif [[ "${__listen_address}" =~ ^(.+):([0-9]+)$ ]]; then
+            __listen_host="${BASH_REMATCH[1]}"
+            __listen_port="${BASH_REMATCH[2]}"
+            [[ "${__listen_host}" == *:* ]] && __has_ipv6=true
+        else
+            return 1
+        fi
+        validate_port "${__listen_port}" || return 1
+        if [ -z "${__first_port}" ]; then
+            __first_port="${__listen_port}"
+        elif [ "${__first_port}" != "${__listen_port}" ]; then
+            return 1
+        fi
+    done
+
+    printf -v "${__port_target}" '%s' "${__first_port}"
+    printf -v "${__ipv6_target}" '%s' "${__has_ipv6}"
+}
+
+read_version_file() {
+    local version_file="$1" version_value
+    [ -f "${version_file}" ] || return 1
+    version_value="$(sed 's/^v//' "${version_file}" | head -n 1)"
+    validate_version "${version_value}" || return 1
+    printf '%s' "${version_value}"
+}
+
+get_binary_reported_version() {
+    local binary_path="${1:-${SNELL_BINARY_PATH}}" version_output
+    [ -x "${binary_path}" ] || return 1
+    version_output="$("${binary_path}" --version 2>/dev/null || true)"
+    if [[ "${version_output}" =~ v?([0-9]+(\.[0-9]+){1,2}([a-zA-Z0-9._-]+)?) ]]; then
+        printf '%s' "${BASH_REMATCH[1]}"
+        return 0
+    fi
+    return 1
+}
+
+resolve_protocol_version() {
+    local config_file="$1" version_file="$2" binary_path="$3"
+    local config_version="" stored_version="" binary_version="" candidate major resolved=""
+
+    config_version="$(read_ini_value "version" "${config_file}" || true)"
+    stored_version="$(read_version_file "${version_file}" || true)"
+    binary_version="$(get_binary_reported_version "${binary_path}" || true)"
+
+    for candidate in "${config_version}" "${stored_version}" "${binary_version}"; do
+        [ -n "${candidate}" ] || continue
+        major="$(snell_major_version "${candidate}")"
+        validate_protocol_version "${major}" || return 3
+        if [ -z "${resolved}" ]; then
+            resolved="${major}"
+        elif [ "${resolved}" != "${major}" ]; then
+            return 2
+        fi
+    done
+
+    [ -n "${resolved}" ] || return 1
+    printf '%s' "${resolved}"
+}
+
 get_config_port() {
-    local listen
+    local listen parsed_port parsed_ipv6
     listen="$(read_ini_value "listen" "${SNELL_CONFIG_FILE}" || true)"
     [ -n "${listen}" ] || return 1
-    listen="${listen##*:}"
-    validate_port "${listen}" || return 1
-    printf '%s' "${listen}"
+    parse_listen_value "${listen}" parsed_port parsed_ipv6 || return 1
+    printf '%s' "${parsed_port}"
 }
 
 get_config_psk() { read_ini_value "psk" "${SNELL_CONFIG_FILE}" || true; }
-get_config_ipv6() { read_ini_value "ipv6" "${SNELL_CONFIG_FILE}" || true; }
+get_config_ipv6() {
+    local listen parsed_port parsed_ipv6 configured_ipv6
+    listen="$(read_ini_value "listen" "${SNELL_CONFIG_FILE}" || true)"
+    if [ -n "${listen}" ] && parse_listen_value "${listen}" parsed_port parsed_ipv6; then
+        printf '%s' "${parsed_ipv6}"
+        return 0
+    fi
+    configured_ipv6="$(read_ini_value "ipv6" "${SNELL_CONFIG_FILE}" || true)"
+    validate_boolean_value "${configured_ipv6}" || configured_ipv6=false
+    printf '%s' "${configured_ipv6}"
+}
 get_config_dns() { read_ini_value "dns" "${SNELL_CONFIG_FILE}" || true; }
 get_config_obfs() { read_ini_value "obfs" "${SNELL_CONFIG_FILE}" || echo "off"; }
 get_config_obfs_host() { read_ini_value "obfs-host" "${SNELL_CONFIG_FILE}" || true; }
 get_config_tfo() { read_ini_value "tfo" "${SNELL_CONFIG_FILE}" || echo "false"; }
-get_config_protocol_version() { read_ini_value "version" "${SNELL_CONFIG_FILE}" || true; }
+get_config_protocol_version() {
+    resolve_protocol_version "${SNELL_CONFIG_FILE}" "${SNELL_VERSION_FILE}" "${SNELL_BINARY_PATH}"
+}
 get_config_mode() { read_ini_value "mode" "${SNELL_CONFIG_FILE}" || echo "${SNELL_MODE_DEFAULT}"; }
 get_config_dns_ip_preference() { read_ini_value "dns-ip-preference" "${SNELL_CONFIG_FILE}" || echo "${SNELL_DNS_IP_PREFERENCE_DEFAULT}"; }
 
 get_installed_binary_version() {
-    if [ -f "${SNELL_VERSION_FILE}" ]; then
-        sed 's/^v//' "${SNELL_VERSION_FILE}" | head -n 1
-    else
-        echo "unknown"
-    fi
+    read_version_file "${SNELL_VERSION_FILE}" \
+        || get_binary_reported_version "${SNELL_BINARY_PATH}" \
+        || echo "unknown"
 }
 
 service_state() {
@@ -1058,6 +1136,7 @@ legacy_service_state() {
 }
 
 read_legacy_config() {
+    local legacy_version_file="${OLD_SNELL_VERSION_FILE}"
     if [ ! -f "${OLD_SNELL_CONFIG_FILE}" ]; then
         ui_error "未找到旧配置：${OLD_SNELL_CONFIG_FILE}"
         return 1
@@ -1068,19 +1147,27 @@ read_legacy_config() {
     [ -n "${LEGACY_LISTEN}" ] || { ui_error "旧配置缺少 listen 字段。"; return 1; }
     [ -n "${LEGACY_PSK}" ] || { ui_error "旧配置缺少 psk 字段。"; return 1; }
 
-    LEGACY_PORT="${LEGACY_LISTEN##*:}"
-    validate_port "${LEGACY_PORT}" || { ui_error "旧配置中的监听端口无效：${LEGACY_LISTEN}"; return 1; }
+    parse_listen_value "${LEGACY_LISTEN}" LEGACY_PORT LEGACY_IPV6 \
+        || { ui_error "旧配置中的监听地址无效或使用了不同端口：${LEGACY_LISTEN}"; return 1; }
 
-    LEGACY_IPV6="$(read_ini_value "ipv6" "${OLD_SNELL_CONFIG_FILE}" || echo "false")"
     LEGACY_DNS="$(read_ini_value "dns" "${OLD_SNELL_CONFIG_FILE}" || echo "${SNELL_DNS_DEFAULT}")"
     LEGACY_OBFS="$(read_ini_value "obfs" "${OLD_SNELL_CONFIG_FILE}" || echo "off")"
     LEGACY_OBFS_HOST="$(read_ini_value "obfs-host" "${OLD_SNELL_CONFIG_FILE}" || true)"
     LEGACY_TFO="$(read_ini_value "tfo" "${OLD_SNELL_CONFIG_FILE}" || echo "false")"
-    LEGACY_PROTOCOL_VERSION="$(read_ini_value "version" "${OLD_SNELL_CONFIG_FILE}" || true)"
-    if [ -z "${LEGACY_PROTOCOL_VERSION}" ] && [ -f "${OLD_SNELL_VERSION_FILE}" ]; then
-        LEGACY_PROTOCOL_VERSION="$(sed 's/^v//' "${OLD_SNELL_VERSION_FILE}" | head -n 1 | cut -d '.' -f 1)"
+    if [ ! -f "${legacy_version_file}" ] && [ -f "${SNELL_VERSION_FILE}" ]; then
+        legacy_version_file="${SNELL_VERSION_FILE}"
     fi
-    LEGACY_PROTOCOL_VERSION="${LEGACY_PROTOCOL_VERSION:-5}"
+    if ! LEGACY_PROTOCOL_VERSION="$(resolve_protocol_version \
+        "${OLD_SNELL_CONFIG_FILE}" \
+        "${legacy_version_file}" \
+        "${SNELL_BINARY_PATH}")"; then
+        ui_error "无法确定旧配置使用的 Snell 协议版本，或版本来源互相冲突，已停止接管。"
+        return 1
+    fi
+    if ! validate_psk "${LEGACY_PSK}" "${LEGACY_PROTOCOL_VERSION}"; then
+        ui_error "旧配置中的 PSK 不符合 Snell v${LEGACY_PROTOCOL_VERSION} 要求，已停止接管。"
+        return 1
+    fi
 
     if [ "${LEGACY_PROTOCOL_VERSION}" = "6" ]; then
         LEGACY_OBFS="off"
@@ -1097,7 +1184,7 @@ read_legacy_config() {
 
     if [ -f "${OLD_SNELL_VERSION_FILE}" ]; then
         LEGACY_BINARY_VERSION="$(sed 's/^v//' "${OLD_SNELL_VERSION_FILE}" | head -n 1)"
-    elif [ -f "${SNELL_VERSION_FILE}" ]; then
+    elif [ -f "${SNELL_VERSION_FILE}" ] || [ -x "${SNELL_BINARY_PATH}" ]; then
         LEGACY_BINARY_VERSION="$(get_installed_binary_version)"
     else
         LEGACY_BINARY_VERSION="unknown"
@@ -1415,10 +1502,6 @@ run_legacy_takeover() {
     pause_screen
 }
 
-run_legacy_migration() {
-    run_legacy_takeover "$@"
-}
-
 choose_snell_version() {
     local var_name="$1" choice selected_version
     ui_print "请选择 Snell Server 版本："
@@ -1520,17 +1603,21 @@ prompt_port() {
 }
 
 prompt_psk() {
-    local var_name="$1" current_value="${2:-}" psk_value confirm_rc
+    local var_name="$1" current_value="${2:-}" protocol_version="${3:-}" psk_value confirm_rc
     if [ -n "${current_value}" ]; then
-        ui_blank
-        confirm_yes_no "是否修改 PSK？" "n"
-        confirm_rc=$?
-        case "${confirm_rc}" in
-            0) ;;
-            1) printf -v "${var_name}" '%s' "${current_value}"; return 0 ;;
-            "${RETURN_TO_MENU}") return "${RETURN_TO_MENU}" ;;
-            *) return "${confirm_rc}" ;;
-        esac
+        if validate_psk "${current_value}" "${protocol_version}"; then
+            ui_blank
+            confirm_yes_no "是否修改 PSK？" "n"
+            confirm_rc=$?
+            case "${confirm_rc}" in
+                0) ;;
+                1) printf -v "${var_name}" '%s' "${current_value}"; return 0 ;;
+                "${RETURN_TO_MENU}") return "${RETURN_TO_MENU}" ;;
+                *) return "${confirm_rc}" ;;
+            esac
+        else
+            ui_warn "当前 PSK 不符合 Snell v${protocol_version} 要求，必须重新生成或输入。"
+        fi
     fi
 
     ui_blank
@@ -1545,8 +1632,12 @@ prompt_psk() {
         while true; do
             ui_blank
             read_secret_or_cancel psk_value "请输入 Snell PSK（q 取消）： " || return "$?"
-            validate_psk "${psk_value}" && break
-            ui_error "PSK 不能为空、不能包含换行，且长度不能超过 256 个字符。"
+            validate_psk "${psk_value}" "${protocol_version}" && break
+            if [ "${protocol_version}" = "6" ]; then
+                ui_error "Snell v6 PSK 必须为 12–255 字节，且不能包含换行。"
+            else
+                ui_error "PSK 不能为空、不能包含换行，且长度不能超过 256 个字符。"
+            fi
         done
             ;;
         "${RETURN_TO_MENU}") return "${RETURN_TO_MENU}" ;;
@@ -1771,10 +1862,10 @@ write_snell_config() {
     local port="$1" psk="$2" ipv6="$3" dns="$4" obfs="$5" obfs_host="$6" tfo="$7" protocol_version="$8" listen
     local mode="${9:-${SNELL_MODE_DEFAULT}}" dns_ip_preference="${10:-${SNELL_DNS_IP_PREFERENCE_DEFAULT}}"
     validate_port "${port}" || { ui_error "配置写入失败：端口无效。"; return 1; }
-    validate_psk "${psk}" || { ui_error "配置写入失败：PSK 无效。"; return 1; }
+    validate_protocol_version "${protocol_version}" || { ui_error "配置写入失败：协议版本无效。"; return 1; }
+    validate_psk "${psk}" "${protocol_version}" || { ui_error "配置写入失败：PSK 无效。"; return 1; }
     validate_boolean_value "${ipv6}" || { ui_error "配置写入失败：IPv6 设置无效。"; return 1; }
     validate_dns "${dns}" || { ui_error "配置写入失败：DNS 无效。"; return 1; }
-    validate_protocol_version "${protocol_version}" || { ui_error "配置写入失败：协议版本无效。"; return 1; }
     if [ "${protocol_version}" = "6" ]; then
         obfs="off"
         obfs_host=""
@@ -1854,22 +1945,6 @@ restart_snell_service() {
     systemctl restart snell
 }
 
-validate_snell_runtime_core() {
-    local port="${1:-}"
-
-    systemctl is-active --quiet snell 2>/dev/null || return 1
-
-    if [ -n "${port}" ]; then
-        if ! has_runtime_port_probe_tool; then
-            ui_warn "缺少 ss/netstat，无法验证端口监听，仅确认 snell 服务 active。"
-            return 0
-        fi
-        is_tcp_port_listening "${port}" || return 1
-    fi
-
-    return 0
-}
-
 wait_for_snell_runtime_core() {
     local port="${1:-}"
     local max_attempts="${2:-10}"
@@ -1912,7 +1987,7 @@ show_snell_runtime_failure_diagnostics() {
     fi
 
     if has_legacy_layout && systemctl is-active --quiet snell-server 2>/dev/null; then
-        ui_warn "检测到旧 snell-server 仍处于 active。若这是旧 VPS，优先使用“检测 / 接管旧 Snell 服务与配置”。"
+        ui_warn '检测到旧 snell-server 仍处于 active。若这是旧 VPS，优先使用“检测 / 接管旧 Snell 服务与配置”。'
         ui_print "systemctl status snell-server --no-pager"
         ui_print "journalctl -u snell-server -n 80 --no-pager"
     fi
@@ -1943,7 +2018,7 @@ install_or_reinstall_snell() {
         fi
         if systemctl is-active --quiet snell-server 2>/dev/null; then
             ui_warn "旧 snell-server 当前仍处于 active。直接安装新 snell.service 可能与旧服务并存。"
-            ui_warn "如需沿用旧配置，建议返回主菜单使用“检测 / 接管旧 Snell 服务与配置”。"
+            ui_warn '如需沿用旧配置，建议返回主菜单使用“检测 / 接管旧 Snell 服务与配置”。'
         fi
     fi
     ensure_snell_install_dependencies || return 1
@@ -1966,7 +2041,7 @@ install_or_reinstall_snell() {
     choose_snell_version version || return "$?"
     protocol_version="$(snell_major_version "${version}")"
     prompt_port port "${SNELL_PORT_DEFAULT}" || return "$?"
-    prompt_psk psk || return "$?"
+    prompt_psk psk "" "${protocol_version}" || return "$?"
     prompt_boolean ipv6 "是否启用 IPv6 监听？" "n" || return "$?"
     prompt_dns dns "${SNELL_DNS_DEFAULT}" || return "$?"
     prompt_boolean tfo "是否启用 TFO？" "n" || return "$?"
@@ -2076,6 +2151,7 @@ get_server_ip() {
 
 show_client_config() {
     local pause_after="${1:-false}" port psk ipv6 dns obfs obfs_host tfo protocol_version binary_version server_ip host client_line psk_display mode dns_ip_preference
+    local protocol_resolved=true port_resolved=true
     ui_section "当前配置"
     if [ ! -f "${SNELL_CONFIG_FILE}" ]; then
         ui_warn "尚未安装或尚未生成 Snell 配置。"
@@ -2085,7 +2161,10 @@ show_client_config() {
         return
     fi
 
-    port="$(get_config_port || echo "unknown")"
+    if ! port="$(get_config_port)"; then
+        port="unknown"
+        port_resolved=false
+    fi
     psk="$(get_config_psk)"
     psk_display="${psk}"
     if [ ! -t 1 ] && [ -n "${psk}" ]; then
@@ -2096,12 +2175,13 @@ show_client_config() {
     obfs="$(get_config_obfs)"
     obfs_host="$(get_config_obfs_host)"
     tfo="$(get_config_tfo)"
-    protocol_version="$(get_config_protocol_version)"
+    if ! protocol_version="$(get_config_protocol_version)"; then
+        protocol_version=""
+        protocol_resolved=false
+    fi
     mode="$(get_config_mode)"
     dns_ip_preference="$(get_config_dns_ip_preference)"
     binary_version="$(get_installed_binary_version)"
-    server_ip="$(get_server_ip)"
-    host="$(hostname 2>/dev/null || echo snell)"
 
     ui_kv "服务状态" "$(service_state)"
     ui_kv "监听端口" "${port}"
@@ -2115,16 +2195,41 @@ show_client_config() {
         ui_kv "mode" "${mode}"
         ui_kv "dns-ip-preference" "${dns_ip_preference}"
     fi
+    if [ "${port_resolved}" != "true" ]; then
+        ui_blank
+        ui_error "当前 listen 配置无效或多地址使用了不同端口。"
+        ui_warn "已停止生成客户端配置；请先修复 listen。"
+        if [ "${pause_after}" = true ]; then
+            pause_screen
+        fi
+        return 1
+    fi
+    if [ "${protocol_resolved}" != "true" ]; then
+        ui_blank
+        ui_error "无法确定 Snell 协议版本，或配置、版本文件与二进制报告互相冲突。"
+        ui_warn "已停止生成客户端配置；请先修复版本状态。"
+        if [ "${pause_after}" = true ]; then
+            pause_screen
+        fi
+        return 1
+    fi
+
+    server_ip="$(get_server_ip)"
+    host="$(hostname 2>/dev/null || echo snell)"
     ui_blank
     ui_warn "下面会显示包含敏感凭据的客户端配置，请避免在共享屏幕、日志或工单中泄露。"
+    if [ "${protocol_version}" = "6" ]; then
+        ui_warn "Snell v6 客户端要求 Surge iOS 5.20.0+ 或 Surge Mac 6.7.0+，且测试期内需保持客户端与服务端版本兼容。"
+    fi
     ui_blank
     ui_info "Surge 配置片段："
-    client_line="${host} = snell, ${server_ip}, ${port}, psk=${psk_display}, version=${protocol_version:-5}, tfo=${tfo:-false}, reuse=true, ecn=true"
-    if [ "${obfs:-off}" != "off" ]; then
-        client_line="${client_line}, obfs=${obfs}, obfs-host=${obfs_host}"
-    fi
-    if [ "${protocol_version:-5}" = "6" ]; then
-        client_line="${client_line}, mode=${mode}"
+    if [ "${protocol_version}" = "6" ]; then
+        client_line="${host} = snell, ${server_ip}, ${port}, psk=${psk_display}, version=6, tfo=${tfo:-false}, ecn=true"
+    else
+        client_line="${host} = snell, ${server_ip}, ${port}, psk=${psk_display}, version=${protocol_version}, tfo=${tfo:-false}, reuse=true, ecn=true"
+        if [ "${obfs:-off}" != "off" ]; then
+            client_line="${client_line}, obfs=${obfs}, obfs-host=${obfs_host}"
+        fi
     fi
     ui_print "${client_line}"
 
@@ -2146,23 +2251,31 @@ modify_snell_config() {
     local current_port current_psk current_ipv6 current_dns current_obfs current_obfs_host current_tfo current_protocol current_mode current_dns_ip_preference
     local port psk ipv6 dns obfs obfs_host tfo protocol_version mode dns_ip_preference
     local confirm_rc config_backup new_port_for_validation
-    current_port="$(get_config_port || echo "${SNELL_PORT_DEFAULT}")"
+    if ! current_protocol="$(get_config_protocol_version)"; then
+        ui_error "无法确定 Snell 协议版本，或版本来源互相冲突，已停止修改。"
+        pause_screen
+        return 1
+    fi
+    if ! current_port="$(get_config_port)"; then
+        ui_error "当前 listen 配置无效或多地址使用了不同端口，已停止修改。"
+        pause_screen
+        return 1
+    fi
     current_psk="$(get_config_psk)"
     current_ipv6="$(get_config_ipv6)"
     current_dns="$(get_config_dns)"
     current_obfs="$(get_config_obfs)"
     current_obfs_host="$(get_config_obfs_host)"
     current_tfo="$(get_config_tfo)"
-    current_protocol="$(get_config_protocol_version)"
     current_mode="$(get_config_mode)"
     current_dns_ip_preference="$(get_config_dns_ip_preference)"
+    protocol_version="${current_protocol}"
 
     prompt_port port "${current_port}" || return "$?"
-    prompt_psk psk "${current_psk}" || return "$?"
+    prompt_psk psk "${current_psk}" "${protocol_version}" || return "$?"
     prompt_boolean ipv6 "是否启用 IPv6 监听？" "${current_ipv6:-false}" || return "$?"
     prompt_dns dns "${current_dns:-${SNELL_DNS_DEFAULT}}" || return "$?"
     prompt_boolean tfo "是否启用 TFO？" "${current_tfo:-false}" || return "$?"
-    protocol_version="${current_protocol:-5}"
     mode="${current_mode:-${SNELL_MODE_DEFAULT}}"
     dns_ip_preference="${current_dns_ip_preference:-${SNELL_DNS_IP_PREFERENCE_DEFAULT}}"
     if [ "${protocol_version}" = "6" ]; then
@@ -2275,8 +2388,23 @@ update_snell_server() {
     fi
 
     ensure_snell_install_dependencies || return 1
-    local target_version binary_backup config_backup version_backup current_port
+    local target_version target_protocol current_psk binary_backup config_backup version_backup current_port
     choose_update_version target_version || return "$?"
+    target_protocol="$(snell_major_version "${target_version}")"
+    if ! current_port="$(get_config_port)"; then
+        ui_error "当前 listen 配置无效或多地址使用了不同端口，已在备份前停止更新。"
+        pause_screen
+        return 1
+    fi
+    if [ "${target_protocol}" = "6" ]; then
+        current_psk="$(get_config_psk)"
+        if ! validate_psk "${current_psk}" "${target_protocol}"; then
+            ui_error "当前 PSK 不符合 Snell v6 的 12–255 字节要求，已在下载前停止更新。"
+            ui_warn "请先通过配置菜单更新 PSK，再重试升级。"
+            pause_screen
+            return 1
+        fi
+    fi
     binary_backup="$(backup_path_for_rollback "${SNELL_BINARY_PATH}")" || return 1
     config_backup="$(backup_path_for_rollback "${SNELL_CONFIG_FILE}")" || return 1
     version_backup="$(backup_path_for_rollback "${SNELL_VERSION_FILE}")" || return 1
@@ -2300,7 +2428,6 @@ update_snell_server() {
         pause_screen
         return 1
     fi
-    current_port="$(get_config_port 2>/dev/null || true)"
     ensure_snell_validation_dependencies
     if ! wait_for_snell_runtime_core "${current_port}"; then
         show_snell_runtime_failure_diagnostics "${current_port}"
