@@ -1,0 +1,240 @@
+# > Binance
+DOMAIN-SUFFIX,binance.cc
+DOMAIN-SUFFIX,binance.com
+DOMAIN-SUFFIX,binance.me
+DOMAIN-SUFFIX,binance.th
+DOMAIN-SUFFIX,binance.vision
+DOMAIN-SUFFIX,binanceapi.com
+DOMAIN-SUFFIX,bnbstatic.com
+
+# > Binance.US
+DOMAIN-SUFFIX,binance.us
+
+# > Coinbase
+DOMAIN-SUFFIX,coinbase.com
+
+# > OKX
+DOMAIN-SUFFIX,okx.com
+DOMAIN,static.coinall.ltd
+DOMAIN,static.jingyunyilian.com
+DOMAIN,static.okx.ac
+DOMAIN,static.okx.cab
+DOMAIN,static.okx.reise
+
+# > Bybit
+DOMAIN-SUFFIX,bybit-global.com
+DOMAIN-SUFFIX,bybit-tr.com
+DOMAIN-SUFFIX,bybit.ae
+DOMAIN-SUFFIX,bybit.com
+DOMAIN-SUFFIX,bybit.eu
+DOMAIN-SUFFIX,bybit.id
+DOMAIN-SUFFIX,bybit.kz
+DOMAIN-SUFFIX,bybit.nl
+DOMAIN-SUFFIX,bybit.tr
+DOMAIN-SUFFIX,bybitgeorgia.ge
+DOMAIN-SUFFIX,bybitglobal.com
+DOMAIN-SUFFIX,bytick.com
+DOMAIN,api-testnet.manepa.jp
+DOMAIN,api-testnet.spark-fintech.com
+DOMAIN,api.manepa.jp
+DOMAIN,api.spark-fintech.com
+DOMAIN,bybit-exchange.github.io
+DOMAIN,bybit.zendesk.com
+DOMAIN,fh-static.bycsi.com
+DOMAIN,s1.bycsi.com
+DOMAIN,stream.manepa.jp
+DOMAIN,stream.spark-fintech.com
+
+# > Kraken
+DOMAIN-SUFFIX,cryptofacilities.com
+DOMAIN-SUFFIX,kraken.com
+
+# > Gate
+DOMAIN-SUFFIX,gate.ae
+DOMAIN-SUFFIX,gate.com
+DOMAIN-SUFFIX,gate.io
+DOMAIN-SUFFIX,gate.tr
+DOMAIN-SUFFIX,gate.us
+DOMAIN-SUFFIX,gateio.eu
+DOMAIN-SUFFIX,gateio.ws
+DOMAIN,api-testnet.gateapi.io
+DOMAIN,api.gateeu.com
+DOMAIN,gimg.staticimgs.com
+DOMAIN,gimg2.gateimg.com
+DOMAIN,gimg2.staticimgs.com
+DOMAIN,icon.staticimgs.com
+DOMAIN,ws.gateio.com
+DOMAIN,ws.gateio.io
+
+# > HTX / Huobi
+DOMAIN-SUFFIX,htx.com
+DOMAIN-SUFFIX,huobi.com
+DOMAIN-SUFFIX,huobi.pro
+DOMAIN,api.btcgateway.pro
+DOMAIN,api.hbdm.com
+DOMAIN,api.hbdm.vn
+DOMAIN,api.xfilecache.com
+DOMAIN,app-static-1306115679.file.myqcloud.com
+DOMAIN,file.hbfile.net
+DOMAIN,hbg-fed-static-prd.hbfile.net
+DOMAIN,hbg-prod-fed-public.hbfile.net
+DOMAIN,huobiapi.github.io
+DOMAIN,huobicfg.s3.amazonaws.com
+DOMAIN,status.huobigroup.com
+DOMAIN,www.global-base.tc-jp1.huobiapps.com
+DOMAIN,www.hbabit.com
+
+# > KuCoin
+DOMAIN-SUFFIX,kucoin.cc
+DOMAIN-SUFFIX,kucoin.com
+DOMAIN-SUFFIX,kucoin.eu
+DOMAIN-SUFFIX,kucoin.io
+DOMAIN-SUFFIX,kucoin.plus
+DOMAIN-SUFFIX,kucoin.th
+DOMAIN-SUFFIX,kucoin.tr
+DOMAIN,assets.staticimg.com
+DOMAIN,kucoin-th.zendesk.com
+DOMAIN,www.kucoin-th.biz
+DOMAIN,www.kucoin-th.cloud
+DOMAIN,www.kucoin-tr.biz
+DOMAIN,www.kucoin-tr.cloud
+DOMAIN,www.kucoin.cloud
+DOMAIN,www.kucoin.com.th
+DOMAIN,www.kucoin.com.tr
+DOMAIN,www.kucoinauth.cloud
+
+# > Bitget
+DOMAIN-SUFFIX,bitget.com
+DOMAIN-SUFFIX,bitget.site
+DOMAIN-SUFFIX,bitgetapp.com
+DOMAIN-SUFFIX,bitgetapps.com
+DOMAIN,bitgetlimited.github.io
+DOMAIN,img.bgstatic.com
+DOMAIN,img.bitgetimg.com
+DOMAIN,static.bgbstatic.com
+
+# > MEXC
+DOMAIN-SUFFIX,mexc.co
+DOMAIN-SUFFIX,mexc.com
+DOMAIN-SUFFIX,mexc.fm
+DOMAIN-SUFFIX,mexc.in
+DOMAIN,mexc-rainbown-activityimages.s3.ap-northeast-1.amazonaws.com
+DOMAIN,mexc.onelink.me
+DOMAIN,mexcdevelop.github.io
+DOMAIN,public.mocortech.com
+DOMAIN,static.mocortech.com
+
+# > Crypto.com
+DOMAIN-SUFFIX,crypto.com
+DOMAIN,crypto-exchange.onelink.me
+DOMAIN,uat-api.3ona.co
+DOMAIN,uat-stream.3ona.co
+
+# > Bitfinex
+DOMAIN-SUFFIX,bitfinex.com
+DOMAIN,bitfinex.statuspage.io
+
+# > Bitstamp
+DOMAIN-SUFFIX,bitstamp.com
+DOMAIN-SUFFIX,bitstamp.net
+
+# > BitMEX
+DOMAIN-SUFFIX,bitmex.com
+
+# > Bithumb
+DOMAIN-SUFFIX,bithumb.com
+
+# > Gemini Exchange
+DOMAIN-SUFFIX,gemini.com
+
+# > Coincheck
+DOMAIN-SUFFIX,coincheck.com
+DOMAIN-SUFFIX,coincheck.jp
+DOMAIN,assets-coincheck.s3.amazonaws.com
+DOMAIN,assets-coincheck.s3.ap-northeast-1.amazonaws.com
+DOMAIN,coincheck.karakuri.ai
+
+# > Coinone
+DOMAIN-SUFFIX,coinone.co.kr
+DOMAIN-SUFFIX,coinone.com
+
+# > Korbit / Digital X
+DOMAIN-SUFFIX,digitalx.miraeasset.com
+DOMAIN-SUFFIX,korbit.co.kr
+
+# > Poloniex
+DOMAIN-SUFFIX,poloniex.com
+DOMAIN,cms.polo-static.com
+
+# > CoinGecko
+DOMAIN-SUFFIX,coingecko.com
+
+# > CoinMarketCap
+DOMAIN-SUFFIX,coinmarketcap.com
+DOMAIN,3f0fb9bcf568.edge.sdk.awswaf.com
+
+# > Etherscan
+DOMAIN-SUFFIX,etherscan.com
+DOMAIN-SUFFIX,etherscan.io
+
+# > DeBank
+DOMAIN-SUFFIX,debank.com
+
+# > Uniswap
+DOMAIN-SUFFIX,uniswap.exchange
+DOMAIN-SUFFIX,uniswap.info
+DOMAIN-SUFFIX,uniswap.org
+DOMAIN,uniswapwallet.onelink.me
+DOMAIN,vote.uniswapfoundation.org
+
+# > PancakeSwap
+DOMAIN-SUFFIX,pancakeswap.ai
+DOMAIN-SUFFIX,pancakeswap.com
+DOMAIN-SUFFIX,pancakeswap.finance
+DOMAIN-SUFFIX,pancakeswap.info
+DOMAIN,pancake-solanam-09ac.mainnet.rpcpool.com
+DOMAIN,pancake-tokenized-stocks-api-lekq7.ondigitalocean.app
+DOMAIN,pcs.dquery.ai
+DOMAIN,robinett-76ulze-fast-mainnet.helius-rpc.com
+DOMAIN,rwa-worker.pancake-swap.workers.dev
+DOMAIN,v3-farm-api-prod-6ulht.ondigitalocean.app
+
+# > Sushi
+DOMAIN-SUFFIX,sushi.com
+DOMAIN,migration-claim-api-production.up.railway.app
+
+# > AICoin
+DOMAIN-SUFFIX,aicoin.com
+DOMAIN,desktop-1326437257.cos.ap-hongkong.myqcloud.com
+DOMAIN,qcassets.aicoinstorge.com
+DOMAIN,static.aicoinstorge.com
+DOMAIN,static2.aicoinstorge.com
+DOMAIN,www.a1coin.xyz
+
+# > Bitcointalk
+DOMAIN-SUFFIX,bitcointalk.org
+
+# > Bibox
+DOMAIN-SUFFIX,bibox.com
+DOMAIN-SUFFIX,bibox.win
+DOMAIN-SUFFIX,bibox360.com
+DOMAIN,api.bibox.tel
+DOMAIN,bibox.zendesk.com
+DOMAIN,tech-api.github.io
+DOMAIN,www.bibox.tech
+
+# > Bittrex
+DOMAIN-SUFFIX,bittrex.com
+DOMAIN-SUFFIX,bittrexglobal.com
+DOMAIN,bittrexglobal.zendesk.com
+
+# > FTX
+DOMAIN-SUFFIX,ftx.com
+DOMAIN,digitalmarketsclaim.pwc.com
+DOMAIN,ftx.us
+DOMAIN,ftxquestions.kroll.com
+
+# > Liquid / Custodiem
+DOMAIN-SUFFIX,custodiem.com
+DOMAIN,liquid.com
+DOMAIN,www.liquid.com
