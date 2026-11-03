@@ -7,6 +7,7 @@ DOMAIN-SUFFIX,ipinfo.io
 DOMAIN-SUFFIX,ipip.net
 
 # > Risk & Reputation
+DOMAIN-SUFFIX,1ms.dog
 DOMAIN-SUFFIX,abuseipdb.com
 DOMAIN-SUFFIX,scamalytics.com
 DOMAIN-SUFFIX,iplark.com
