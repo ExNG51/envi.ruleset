@@ -4,7 +4,7 @@
 # ------------------------------------------------------------------------------
 # 作用：
 #   - 安装、更新、配置、查询 Snell Server。
-#   - 支持 v4 / v5 / v6 RC 安装与更新，默认使用 v5 稳定版。
+#   - 支持 v4 / v5 / v6 安装与更新，默认安装 v6（armv7l 默认安装 v5）。
 #   - 兼容安全接管旧配置路径与旧 systemd 服务名。
 #   - 保持中文输出、清晰菜单、状态表格和低侵入系统修改。
 #
@@ -18,9 +18,9 @@ set +e
 set -uo pipefail
 
 SCRIPT_VERSION="2026.07.25-r13"
-SNELL_VERSION_DEFAULT="5.0.1"
+SNELL_V5_VERSION="5.0.1"
 SNELL_V4_VERSION="4.1.1"
-SNELL_V6_VERSION="6.0.0rc"
+SNELL_V6_VERSION="6.0.0"
 SNELL_MODE_DEFAULT="default"
 SNELL_DNS_IP_PREFERENCE_DEFAULT="default"
 SNELL_PORT_DEFAULT="16386"
@@ -73,7 +73,7 @@ UI_RETURN_TO_MENU=130
 RETURN_TO_MENU="${UI_RETURN_TO_MENU}"
 UNINSTALL_MODE_STANDARD="standard"
 UNINSTALL_MODE_PURGE="purge"
-readonly SCRIPT_VERSION SNELL_VERSION_DEFAULT SNELL_V4_VERSION \
+readonly SCRIPT_VERSION SNELL_V5_VERSION SNELL_V4_VERSION \
          SNELL_V6_VERSION SNELL_MODE_DEFAULT SNELL_DNS_IP_PREFERENCE_DEFAULT \
          SNELL_PORT_DEFAULT SNELL_DNS_DEFAULT SNELL_OBFS_HOST_DEFAULT \
          UNINSTALL_MODE_STANDARD UNINSTALL_MODE_PURGE \
@@ -459,6 +459,13 @@ detect_architecture() {
     esac
 }
 
+architecture_supports_snell_v6() {
+    case "${ARCH}" in
+        amd64|i386|aarch64) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 detect_system_info() {
     require_systemd
     detect_package_manager
@@ -746,14 +753,23 @@ read_ini_value() {
     ' "${file}"
 }
 
+ensure_snell_listen_unchanged() {
+    local config_file="$1" expected_listen="$2"
+    if [ "${expected_listen}" != "$(read_ini_value listen "${config_file}" || true)" ]; then
+        ui_error "操作期间监听配置已变更，已停止。请确认配置后重试。"
+        [ "${UI_PAUSE_ENABLED}" != true ] || ui_pause
+        return 1
+    fi
+}
+
 parse_listen_value() {
-    local __listen_value="$1" __port_target="$2" __ipv6_target="$3"
+    local __listen_value="$1" __port_target="${2:-}" __ipv6_target="${3:-}"
     local __listen_address __listen_host __listen_port __first_port="" __has_ipv6=false
     local -a __listen_addresses=()
     local IFS=','
 
     case "${__listen_value}" in
-        ,*|*,) return 1 ;;
+        ""|,*|*,) return 1 ;;
     esac
 
     read -r -a __listen_addresses <<< "${__listen_value}"
@@ -781,8 +797,8 @@ parse_listen_value() {
         fi
     done
 
-    printf -v "${__port_target}" '%s' "${__first_port}"
-    printf -v "${__ipv6_target}" '%s' "${__has_ipv6}"
+    [ -z "${__port_target}" ] || printf -v "${__port_target}" '%s' "${__first_port}"
+    [ -z "${__ipv6_target}" ] || printf -v "${__ipv6_target}" '%s' "${__has_ipv6}"
 }
 
 read_version_file() {
@@ -828,18 +844,18 @@ resolve_protocol_version() {
 }
 
 get_config_port() {
-    local listen parsed_port parsed_ipv6
+    local listen parsed_port
     listen="$(read_ini_value "listen" "${SNELL_CONFIG_FILE}" || true)"
     [ -n "${listen}" ] || return 1
-    parse_listen_value "${listen}" parsed_port parsed_ipv6 || return 1
+    parse_listen_value "${listen}" parsed_port || return 1
     printf '%s' "${parsed_port}"
 }
 
 get_config_psk() { read_ini_value "psk" "${SNELL_CONFIG_FILE}" || true; }
 get_config_ipv6() {
-    local listen parsed_port parsed_ipv6 configured_ipv6
+    local listen parsed_ipv6 configured_ipv6
     listen="$(read_ini_value "listen" "${SNELL_CONFIG_FILE}" || true)"
-    if [ -n "${listen}" ] && parse_listen_value "${listen}" parsed_port parsed_ipv6; then
+    if [ -n "${listen}" ] && parse_listen_value "${listen}" "" parsed_ipv6; then
         printf '%s' "${parsed_ipv6}"
         return 0
     fi
@@ -944,7 +960,7 @@ rollback_snell_installation_change() {
     local binary_backup="$1" config_backup="$2" version_backup="$3" service_backup="$4"
     local rollback_failed=0
 
-    ui_warn "安装 / 覆盖安装失败，正在恢复旧 Snell 状态。"
+    ui_warn "操作失败，正在恢复旧 Snell 状态。"
 
     if [ -n "${binary_backup}" ]; then
         restore_path_for_rollback "${binary_backup}" "${SNELL_BINARY_PATH}" || {
@@ -998,7 +1014,7 @@ rollback_snell_installation_change() {
     systemctl daemon-reload >/dev/null 2>&1 || true
 
     if [ -n "${service_backup}" ] || [ -f "${SNELL_SERVICE_FILE}" ]; then
-        if systemctl restart snell >/dev/null 2>&1; then
+        if systemctl restart snell >/dev/null 2>&1 && systemctl is-active --quiet snell 2>/dev/null; then
             ui_ok "旧 Snell 服务已恢复运行。"
         else
             ui_error "旧 Snell 服务未能自动恢复，请立即手动检查。"
@@ -1224,9 +1240,8 @@ show_legacy_takeover_plan() {
 write_config_from_legacy() {
     ui_section "生成新配置与服务"
     write_snell_config \
-        "${LEGACY_PORT}" \
+        "${LEGACY_LISTEN}" \
         "${LEGACY_PSK}" \
-        "${LEGACY_IPV6:-false}" \
         "${LEGACY_DNS:-${SNELL_DNS_DEFAULT}}" \
         "${LEGACY_OBFS:-off}" \
         "${LEGACY_OBFS_HOST:-}" \
@@ -1479,6 +1494,7 @@ run_legacy_takeover() {
         pause_screen
         return 1
     }
+    ensure_snell_listen_unchanged "${OLD_SNELL_CONFIG_FILE}" "${LEGACY_LISTEN}" || return 1
     write_config_from_legacy || {
         ui_error "新配置或服务文件生成失败，未切换旧服务。"
         cleanup_failed_new_snell_takeover
@@ -1503,23 +1519,26 @@ run_legacy_takeover() {
 }
 
 choose_snell_version() {
-    local var_name="$1" choice selected_version
+    local var_name="$1" choice selected_version default_choice=2
+    if ! architecture_supports_snell_v6; then
+        default_choice=1
+    fi
     ui_print "请选择 Snell Server 版本："
     ui_blank
-    ui_menu_item 1 "v${SNELL_VERSION_DEFAULT}（v5）"
-    ui_menu_item 2 "v${SNELL_V6_VERSION}（v6 RC）"
+    ui_menu_item 1 "v${SNELL_V5_VERSION}（v5）"
+    ui_menu_item 2 "v${SNELL_V6_VERSION}（v6）"
     ui_menu_item 3 "v${SNELL_V4_VERSION}（v4）"
     ui_menu_item 4 "手动输入版本号"
     ui_menu_item 0 "返回上一级"
     while true; do
         ui_blank
-        read_menu_choice choice "请输入选项编号（默认 1，回车使用默认值，0 返回，q 取消）： " || return "$?"
-        choice="${choice:-1}"
+        read_menu_choice choice "请输入选项编号（默认 ${default_choice}，回车使用默认值，0 返回，q 取消）： " || return "$?"
+        choice="${choice:-${default_choice}}"
         case "${choice}" in
-            1) printf -v "${var_name}" '%s' "${SNELL_VERSION_DEFAULT}"; return 0 ;;
+            1) printf -v "${var_name}" '%s' "${SNELL_V5_VERSION}"; return 0 ;;
             2)
-                if [ "${ARCH}" = "armv7l" ]; then
-                    ui_error "Snell v6 不支持 armv7l 架构（仅 amd64/i386/aarch64）。"
+                if ! architecture_supports_snell_v6; then
+                    ui_error "Snell v6 不支持 ${ARCH} 架构（仅 amd64/i386/aarch64）。"
                     continue
                 fi
                 printf -v "${var_name}" '%s' "${SNELL_V6_VERSION}"; return 0 ;;
@@ -1544,8 +1563,8 @@ choose_update_version() {
 
     ui_print "请选择更新目标："
     ui_blank
-    ui_menu_item 1 "更新到默认稳定版本 v${SNELL_VERSION_DEFAULT}（v5）"
-    ui_menu_item 2 "更新到 v6 RC 版本 v${SNELL_V6_VERSION}"
+    ui_menu_item 1 "更新到默认稳定版本 v${SNELL_V5_VERSION}（v5）"
+    ui_menu_item 2 "更新到 v6 版本 v${SNELL_V6_VERSION}"
     ui_menu_item 3 "指定版本更新"
     if [ "${current_major}" = "4" ]; then
         ui_menu_item 4 "从 v4 升级到 v5 默认稳定版本"
@@ -1559,10 +1578,10 @@ choose_update_version() {
         read_menu_choice choice "请输入选项编号（默认 1，回车使用默认值，0 返回，q 取消）： " || return "$?"
         choice="${choice:-1}"
         case "${choice}" in
-            1) printf -v "${var_name}" '%s' "${SNELL_VERSION_DEFAULT}"; return 0 ;;
+            1) printf -v "${var_name}" '%s' "${SNELL_V5_VERSION}"; return 0 ;;
             2)
-                if [ "${ARCH}" = "armv7l" ]; then
-                    ui_error "Snell v6 不支持 armv7l 架构（仅 amd64/i386/aarch64）。"
+                if ! architecture_supports_snell_v6; then
+                    ui_error "Snell v6 不支持 ${ARCH} 架构（仅 amd64/i386/aarch64）。"
                     continue
                 fi
                 printf -v "${var_name}" '%s' "${SNELL_V6_VERSION}"; return 0 ;;
@@ -1576,7 +1595,7 @@ choose_update_version() {
                 ;;
             4)
                 if [ "${current_major}" = "4" ]; then
-                    printf -v "${var_name}" '%s' "${SNELL_VERSION_DEFAULT}"
+                    printf -v "${var_name}" '%s' "${SNELL_V5_VERSION}"
                     return 0
                 fi
                 ui_error "当前配置不是 v4，不能使用该选项。"
@@ -1818,21 +1837,19 @@ verify_archive_checksum() {
     fi
 }
 
-download_and_install_snell_binary() (
-    local download_version="$1" download_url temp_dir archive_path
+stage_snell_binary() {
+    local download_version="$1" temp_dir="$2" download_url archive_path
     download_version="$(normalize_version "${download_version}")"
 
     local major_version
     major_version="$(snell_major_version "${download_version}")"
-    if [ "${major_version}" = "6" ] && [ "${ARCH}" = "armv7l" ]; then
-        ui_error "Snell v6 不支持 armv7l 架构（仅 amd64/i386/aarch64）。"
+    if [ "${major_version}" = "6" ] && ! architecture_supports_snell_v6; then
+        ui_error "Snell v6 不支持 ${ARCH} 架构（仅 amd64/i386/aarch64）。"
         return 1
     fi
 
     download_url="https://dl.nssurge.com/snell/snell-server-v${download_version}-linux-${ARCH}.zip"
-    temp_dir="$(mktemp -d)" || return 1
     archive_path="${temp_dir}/snell-server.zip"
-    trap 'rm -rf "${temp_dir}"' EXIT
 
     ui_info "正在下载 Snell Server v${download_version} (${ARCH})..."
     if ! curl --proto '=https' --tlsv1.2 -fL --show-error --retry 3 --connect-timeout 10 --max-time 120 "${download_url}" -o "${archive_path}"; then
@@ -1849,22 +1866,35 @@ download_and_install_snell_binary() (
         ui_error "压缩包中未找到 snell-server 二进制。"
         return 1
     fi
-    chmod 0755 "${temp_dir}/snell-server" || return 1
+}
 
-    install -m 0755 "${temp_dir}/snell-server" "${SNELL_BINARY_PATH}.new" || return 1
+install_snell_binary() {
+    local install_version="$1" staged_binary="$2"
+    install_version="$(normalize_version "${install_version}")"
+    install -m 0755 "${staged_binary}" "${SNELL_BINARY_PATH}.new" || return 1
     mv -f "${SNELL_BINARY_PATH}.new" "${SNELL_BINARY_PATH}" || return 1
-    mkdir -p "${SNELL_CONFIG_DIR}"
-    printf '%s\n' "${download_version}" | atomic_replace_file "${SNELL_VERSION_FILE}" 644 || return 1
-    ui_ok "Snell Server v${download_version} 已安装到 ${SNELL_BINARY_PATH}。"
+    printf '%s\n' "${install_version}" | atomic_replace_file "${SNELL_VERSION_FILE}" 644 || return 1
+    ui_ok "Snell Server v${install_version} 已安装到 ${SNELL_BINARY_PATH}。"
+}
+
+download_and_install_snell_binary() (
+    local requested_version="$1" temp_dir
+    temp_dir="$(mktemp -d)" || return 1
+    trap 'rm -rf "${temp_dir}"' EXIT
+    stage_snell_binary "${requested_version}" "${temp_dir}" || return 1
+    install_snell_binary "${requested_version}" "${temp_dir}/snell-server"
 )
 
 write_snell_config() {
-    local port="$1" psk="$2" ipv6="$3" dns="$4" obfs="$5" obfs_host="$6" tfo="$7" protocol_version="$8" listen
-    local mode="${9:-${SNELL_MODE_DEFAULT}}" dns_ip_preference="${10:-${SNELL_DNS_IP_PREFERENCE_DEFAULT}}"
-    validate_port "${port}" || { ui_error "配置写入失败：端口无效。"; return 1; }
+    local listen="$1" psk="$2" dns="$3" obfs="$4" obfs_host="$5" tfo="$6" protocol_version="$7"
+    local mode="${8:-${SNELL_MODE_DEFAULT}}" dns_ip_preference="${9:-${SNELL_DNS_IP_PREFERENCE_DEFAULT}}"
+    local ipv6
+    if ! validate_single_line "${listen}" || ! parse_listen_value "${listen}" "" ipv6; then
+        ui_error "配置写入失败：监听地址无效或使用了不同端口。"
+        return 1
+    fi
     validate_protocol_version "${protocol_version}" || { ui_error "配置写入失败：协议版本无效。"; return 1; }
     validate_psk "${psk}" "${protocol_version}" || { ui_error "配置写入失败：PSK 无效。"; return 1; }
-    validate_boolean_value "${ipv6}" || { ui_error "配置写入失败：IPv6 设置无效。"; return 1; }
     validate_dns "${dns}" || { ui_error "配置写入失败：DNS 无效。"; return 1; }
     if [ "${protocol_version}" = "6" ]; then
         obfs="off"
@@ -1882,7 +1912,6 @@ write_snell_config() {
 
     mkdir -p "${SNELL_CONFIG_DIR}"
     [ -f "${SNELL_CONFIG_FILE}" ] && backup_file "${SNELL_CONFIG_FILE}"
-    listen="$(build_listen_value "${port}" "${ipv6}" "${protocol_version}")"
 
     {
         printf '%s\n' "[snell-server]"
@@ -2088,7 +2117,8 @@ install_or_reinstall_snell() {
             "${service_backup}"
         return 1
     }
-    write_snell_config "${port}" "${psk}" "${ipv6}" "${dns}" "${obfs}" "${obfs_host}" "${tfo}" "${protocol_version}" "${mode}" "${dns_ip_preference}" || {
+    write_snell_config "$(build_listen_value "${port}" "${ipv6}" "${protocol_version}")" \
+        "${psk}" "${dns}" "${obfs}" "${obfs_host}" "${tfo}" "${protocol_version}" "${mode}" "${dns_ip_preference}" || {
         handle_snell_install_failure \
             "Snell 配置写入失败。" \
             "${is_overwrite_install}" \
@@ -2250,19 +2280,19 @@ modify_snell_config() {
 
     local current_port current_psk current_ipv6 current_dns current_obfs current_obfs_host current_tfo current_protocol current_mode current_dns_ip_preference
     local port psk ipv6 dns obfs obfs_host tfo protocol_version mode dns_ip_preference
-    local confirm_rc config_backup new_port_for_validation
+    local confirm_rc config_backup new_port_for_validation current_listen listen listen_without_comma_spaces
     if ! current_protocol="$(get_config_protocol_version)"; then
         ui_error "无法确定 Snell 协议版本，或版本来源互相冲突，已停止修改。"
         pause_screen
         return 1
     fi
-    if ! current_port="$(get_config_port)"; then
+    current_listen="$(read_ini_value listen "${SNELL_CONFIG_FILE}" || true)"
+    if ! parse_listen_value "${current_listen}" current_port current_ipv6; then
         ui_error "当前 listen 配置无效或多地址使用了不同端口，已停止修改。"
         pause_screen
         return 1
     fi
     current_psk="$(get_config_psk)"
-    current_ipv6="$(get_config_ipv6)"
     current_dns="$(get_config_dns)"
     current_obfs="$(get_config_obfs)"
     current_obfs_host="$(get_config_obfs_host)"
@@ -2274,6 +2304,16 @@ modify_snell_config() {
     prompt_port port "${current_port}" || return "$?"
     prompt_psk psk "${current_psk}" "${protocol_version}" || return "$?"
     prompt_boolean ipv6 "是否启用 IPv6 监听？" "${current_ipv6:-false}" || return "$?"
+    listen_without_comma_spaces="$(printf '%s\n' "${current_listen}" | sed -E 's/[[:space:]]*,[[:space:]]*/,/g')" || return 1
+    if [ "${ipv6}" = "${current_ipv6}" ]; then
+        listen="$(printf '%s\n' "${current_listen}" | sed -E "s/:[0-9]+([[:space:]]*,|$)/:${port}\\1/g")" || return 1
+    elif [ "${listen_without_comma_spaces}" = "$(build_listen_value "${current_port}" "${current_ipv6}" "${protocol_version}")" ]; then
+        listen="$(build_listen_value "${port}" "${ipv6}" "${protocol_version}")"
+    else
+        ui_error "当前使用自定义监听地址。请直接修改配置文件中的 listen 以调整 IPv6 监听范围。"
+        [ "${UI_PAUSE_ENABLED}" != true ] || ui_pause
+        return 1
+    fi
     prompt_dns dns "${current_dns:-${SNELL_DNS_DEFAULT}}" || return "$?"
     prompt_boolean tfo "是否启用 TFO？" "${current_tfo:-false}" || return "$?"
     mode="${current_mode:-${SNELL_MODE_DEFAULT}}"
@@ -2300,6 +2340,7 @@ modify_snell_config() {
         return
     fi
 
+    ensure_snell_listen_unchanged "${SNELL_CONFIG_FILE}" "${current_listen}" || return 1
     config_backup="$(backup_path_for_rollback "${SNELL_CONFIG_FILE}")" || {
         ui_error "旧配置备份失败，已停止修改。"
         pause_screen
@@ -2311,7 +2352,8 @@ modify_snell_config() {
         return 1
     fi
 
-    if ! write_snell_config "${port}" "${psk}" "${ipv6}" "${dns}" "${obfs}" "${obfs_host}" "${tfo}" "${protocol_version}" "${mode}" "${dns_ip_preference}"; then
+    if ! write_snell_config "${listen}" "${psk}" "${dns}" "${obfs}" "${obfs_host}" "${tfo}" \
+        "${protocol_version}" "${mode}" "${dns_ip_preference}"; then
         ui_error "新配置写入失败，原配置未完成替换。"
         pause_screen
         return 1
@@ -2340,45 +2382,20 @@ modify_snell_config() {
 }
 
 update_config_protocol_version() {
-    local target_version="$1" protocol_version port psk ipv6 dns obfs obfs_host tfo mode dns_ip_preference
-    [ -f "${SNELL_CONFIG_FILE}" ] || return 0
-    protocol_version="$(snell_major_version "${target_version}")"
-    port="$(get_config_port || echo "${SNELL_PORT_DEFAULT}")"
+    local protocol_version="$1" listen="$2"
+    local psk dns obfs obfs_host tfo mode dns_ip_preference
     psk="$(get_config_psk)"
-    ipv6="$(get_config_ipv6)"
     dns="$(get_config_dns)"
     obfs="$(get_config_obfs)"
     obfs_host="$(get_config_obfs_host)"
     tfo="$(get_config_tfo)"
     mode="$(get_config_mode)"
     dns_ip_preference="$(get_config_dns_ip_preference)"
-    if [ "${protocol_version}" = "6" ]; then
-        obfs="off"
-        obfs_host=""
-    fi
-    write_snell_config "${port}" "${psk}" "${ipv6:-false}" "${dns:-${SNELL_DNS_DEFAULT}}" "${obfs:-off}" "${obfs_host:-}" "${tfo:-false}" "${protocol_version}" "${mode}" "${dns_ip_preference}"
+    write_snell_config "${listen}" "${psk}" "${dns:-${SNELL_DNS_DEFAULT}}" "${obfs:-off}" "${obfs_host:-}" \
+        "${tfo:-false}" "${protocol_version}" "${mode}" "${dns_ip_preference}"
 }
 
-rollback_snell_update() {
-    local binary_backup="$1"
-    local config_backup="$2"
-    local version_backup="$3"
-    ui_warn "Snell 更新失败，正在恢复旧状态。"
-    restore_path_for_rollback "${binary_backup}" "${SNELL_BINARY_PATH}" || true
-    restore_path_for_rollback "${config_backup}" "${SNELL_CONFIG_FILE}" || true
-    restore_path_for_rollback "${version_backup}" "${SNELL_VERSION_FILE}" || true
-    # 回滚后重写服务定义并尝试恢复旧服务，避免留下新旧状态混杂。
-    write_systemd_service || true
-    systemctl daemon-reload >/dev/null 2>&1 || true
-    systemctl restart snell >/dev/null 2>&1 || true
-    if systemctl is-active --quiet snell 2>/dev/null; then
-        ui_ok "旧 Snell 服务已恢复运行。"
-    else
-        ui_error "旧 Snell 服务未能自动恢复，请立即手动检查。"
-    fi
-}
-
-update_snell_server() {
+update_snell_server() (
     ui_render_title
     ui_section "更新 Snell Server"
     if [ ! -f "${SNELL_BINARY_PATH}" ]; then
@@ -2388,10 +2405,12 @@ update_snell_server() {
     fi
 
     ensure_snell_install_dependencies || return 1
-    local target_version target_protocol current_psk binary_backup config_backup version_backup current_port
+    local target_version target_protocol current_psk current_listen current_port temp_dir
+    local binary_backup config_backup version_backup service_backup
     choose_update_version target_version || return "$?"
     target_protocol="$(snell_major_version "${target_version}")"
-    if ! current_port="$(get_config_port)"; then
+    current_listen="$(read_ini_value listen "${SNELL_CONFIG_FILE}" || true)"
+    if ! parse_listen_value "${current_listen}" current_port; then
         ui_error "当前 listen 配置无效或多地址使用了不同端口，已在备份前停止更新。"
         pause_screen
         return 1
@@ -2404,41 +2423,38 @@ update_snell_server() {
             pause_screen
             return 1
         fi
-    fi
-    binary_backup="$(backup_path_for_rollback "${SNELL_BINARY_PATH}")" || return 1
-    config_backup="$(backup_path_for_rollback "${SNELL_CONFIG_FILE}")" || return 1
-    version_backup="$(backup_path_for_rollback "${SNELL_VERSION_FILE}")" || return 1
-    if ! download_and_install_snell_binary "${target_version}"; then
-        rollback_snell_update "${binary_backup}" "${config_backup}" "${version_backup}"
-        pause_screen
+    elif [[ "${current_listen}" == *,* ]]; then
+        ui_error "目标版本不支持多地址监听，已停止更新以保留现有监听范围。"
+        [ "${UI_PAUSE_ENABLED}" != true ] || ui_pause
         return 1
     fi
-    if ! update_config_protocol_version "${target_version}"; then
-        rollback_snell_update "${binary_backup}" "${config_backup}" "${version_backup}"
-        pause_screen
+    temp_dir="$(mktemp -d)" || return 1
+    trap 'rm -rf "${temp_dir}"' EXIT
+    if ! stage_snell_binary "${target_version}" "${temp_dir}"; then
+        [ "${UI_PAUSE_ENABLED}" != true ] || ui_pause
         return 1
     fi
-    if ! write_systemd_service; then
-        rollback_snell_update "${binary_backup}" "${config_backup}" "${version_backup}"
-        pause_screen
-        return 1
-    fi
-    if ! restart_snell_service; then
-        rollback_snell_update "${binary_backup}" "${config_backup}" "${version_backup}"
+    ensure_snell_listen_unchanged "${SNELL_CONFIG_FILE}" "${current_listen}" || return 1
+    backup_snell_installation_for_rollback binary_backup config_backup version_backup service_backup || return 1
+    if ! install_snell_binary "${target_version}" "${temp_dir}/snell-server" \
+        || ! update_config_protocol_version "${target_protocol}" "${current_listen}" \
+        || ! write_systemd_service \
+        || ! restart_snell_service; then
+        rollback_snell_installation_change "${binary_backup}" "${config_backup}" "${version_backup}" "${service_backup}"
         pause_screen
         return 1
     fi
     ensure_snell_validation_dependencies
     if ! wait_for_snell_runtime_core "${current_port}"; then
         show_snell_runtime_failure_diagnostics "${current_port}"
-        rollback_snell_update "${binary_backup}" "${config_backup}" "${version_backup}"
+        rollback_snell_installation_change "${binary_backup}" "${config_backup}" "${version_backup}" "${service_backup}"
         pause_screen
         return 1
     fi
     ui_ok "Snell Server 已更新并重启。"
     show_client_config false
     pause_screen
-}
+)
 
 write_network_tuning_file() {
     cat <<'EOF' | atomic_replace_file "${SNELL_SYSCTL_FILE}" 644 || return 1

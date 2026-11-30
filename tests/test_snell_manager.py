@@ -848,7 +848,7 @@ class SnellManagerTests(unittest.TestCase):
         self.assertNotIn("prompt-called", result.stdout)
         self.assertIn("协议版本", result.stderr)
 
-    def test_modify_official_v6_config_preserves_dual_stack(self) -> None:
+    def test_modify_v6_config_changes_port_without_widening_dual_stack_listen(self) -> None:
         result = run_bash(
             """
             tmp_dir="$(mktemp -d)"
@@ -857,7 +857,7 @@ class SnellManagerTests(unittest.TestCase):
             SNELL_VERSION_FILE="${tmp_dir}/version.txt"
             cat > "${SNELL_CONFIG_FILE}" <<'EOF'
             [snell-server]
-            listen = 0.0.0.0:7177,[::]:7177
+            listen = 127.0.0.1:7177, [fd00::42]:7177
             psk = abcdefghijkl
             mode = default
             dns = 1.1.1.1
@@ -868,7 +868,7 @@ class SnellManagerTests(unittest.TestCase):
             ui_section() { :; }
             show_config_change_summary() { :; }
             pause_screen() { :; }
-            prompt_port() { printf -v "$1" '%s' "$2"; }
+            prompt_port() { printf -v "$1" '%s' '8181'; }
             prompt_psk() { printf -v "$1" '%s' "$2"; }
             prompt_boolean() { printf -v "$1" '%s' "$3"; }
             prompt_dns() { printf -v "$1" '%s' "$2"; }
@@ -893,22 +893,104 @@ class SnellManagerTests(unittest.TestCase):
         self.assertNotIn("prompt-obfs-called", result.stdout)
         self.assertTrue(
             result.stdout.endswith(
-                "listen=0.0.0.0:7177,[::]:7177 version=6 mode=default dns-pref=prefer-ipv4"
+                "listen=127.0.0.1:8181, [fd00::42]:8181 version=6 mode=default dns-pref=prefer-ipv4"
             )
         )
 
-    def test_choose_snell_version_keeps_v5_as_default(self) -> None:
+    def test_modify_ipv6_allows_default_spacing_but_rejects_custom_scope_change(self) -> None:
+        result = run_bash(
+            """
+            tmp_dir="$(mktemp -d)" || exit 1
+            trap 'rm -rf "${tmp_dir}"' EXIT
+            SNELL_CONFIG_DIR="${tmp_dir}"
+            SNELL_CONFIG_FILE="${tmp_dir}/snell-server.conf"
+            SNELL_VERSION_FILE="${tmp_dir}/version.txt"
+            SNELL_BINARY_PATH="${tmp_dir}/snell-server"
+            is_port_in_use() { return 1; }
+            restart_snell_service() { touch "${tmp_dir}/restarted"; }
+            ensure_snell_validation_dependencies() { :; }
+            wait_for_snell_runtime_core() { :; }
+            show_client_config() { :; }
+            answers=$'\\n\\nn\\n\\n\\n\\n\\n\\n'
+            for ipv6_address in '[::]' '[fd00::42]'; do
+                cat > "${SNELL_CONFIG_FILE}" <<EOF
+            [snell-server]
+            listen = 0.0.0.0:7177 , ${ipv6_address}:7177
+            psk = abcdefghijkl
+            dns = 1.1.1.1
+            version = 6
+            EOF
+                rm -f "${tmp_dir}/restarted"
+                if modify_snell_config <<< "${answers}"; then
+                    [ "${ipv6_address}" = '[::]' ] || exit 1
+                    [ "$(read_ini_value listen "${SNELL_CONFIG_FILE}")" = '0.0.0.0:7177' ] || exit 1
+                    [ -f "${tmp_dir}/restarted" ] || exit 1
+                else
+                    [ "${ipv6_address}" = '[fd00::42]' ] || exit 1
+                    [ "$(read_ini_value listen "${SNELL_CONFIG_FILE}")" = '0.0.0.0:7177 , [fd00::42]:7177' ] || exit 1
+                    [ ! -e "${tmp_dir}/restarted" ] || exit 1
+                fi
+            done
+            """
+        )
+        self.assert_success(result)
+        self.assertIn("当前使用自定义监听地址", result.stderr)
+
+    def test_install_defaults_to_v6_where_available_and_v5_on_armv7l(self) -> None:
+        result = run_bash(
+            """
+            PROMPT_FD=0
+            ui_read_raw() {
+                local input
+                printf '%s\\n' "$2"
+                IFS= read -r -u "${UI_PROMPT_FD}" input || return 1
+                printf -v "$1" '%s' "${input}"
+            }
+            selected=""
+            for ARCH in amd64 i386 aarch64 armv7l; do
+                choose_snell_version selected <<< "" || exit 1
+                printf '%s=%s\\n' "${ARCH}" "${selected}"
+            done
+            """
+        )
+        self.assert_success(result)
+        self.assertIn("amd64=6.0.0\n", result.stdout)
+        self.assertIn("i386=6.0.0\n", result.stdout)
+        self.assertIn("aarch64=6.0.0\n", result.stdout)
+        self.assertIn("armv7l=5.0.1\n", result.stdout)
+        self.assertEqual(result.stdout.count("默认 2，回车使用默认值"), 3)
+        self.assertEqual(result.stdout.count("默认 1，回车使用默认值"), 1)
+
+    def test_v6_presets_use_official_download_url(self) -> None:
         result = run_bash(
             """
             PROMPT_FD=0
             ARCH=amd64
             selected=""
-            choose_snell_version selected <<< ""
-            printf "selected=%s" "${selected}"
+            choose_snell_version selected <<< "2" || exit 1
+            printf 'install=%s\\n' "${selected}"
+            get_installed_binary_version() { printf '5.0.1'; }
+            get_config_protocol_version() { printf '5'; }
+            choose_update_version selected <<< "" || exit 1
+            printf 'default-update=%s\\n' "${selected}"
+            choose_update_version selected <<< "2" || exit 1
+            printf 'update=%s\\n' "${selected}"
+            curl() {
+                printf 'url=%s\\n' "${@: -3:1}"
+                return 1
+            }
+            stage_snell_binary "${selected}" /unused && exit 1
+            exit 0
             """
         )
         self.assert_success(result)
-        self.assertTrue(result.stdout.endswith("selected=5.0.1"))
+        self.assertIn("install=6.0.0\n", result.stdout)
+        self.assertIn("default-update=5.0.1\n", result.stdout)
+        self.assertIn("update=6.0.0\n", result.stdout)
+        self.assertIn(
+            "url=https://dl.nssurge.com/snell/snell-server-v6.0.0-linux-amd64.zip",
+            result.stdout,
+        )
 
     def test_v6_download_rejects_armv7l_before_curl(self) -> None:
         result = run_bash(
@@ -993,7 +1075,7 @@ class SnellManagerTests(unittest.TestCase):
             """
             SNELL_CONFIG_DIR="$(mktemp -d)"
             SNELL_CONFIG_FILE="${SNELL_CONFIG_DIR}/snell-server.conf"
-            if write_snell_config 16386 $'bad\\nversion = 9' false "1.1.1.1" off "" false 5; then
+            if write_snell_config 0.0.0.0:16386 $'bad\\nversion = 9' "1.1.1.1" off "" false 5; then
                 printf "unexpected-success"
             else
                 printf "rejected"
@@ -1012,21 +1094,21 @@ class SnellManagerTests(unittest.TestCase):
             for length in 1 11 12 255 256; do
                 printf -v psk "%${length}s" ""
                 psk="${psk// /x}"
-                if write_snell_config 16386 "${psk}" false 1.1.1.1 off "" false 6 default default >/dev/null 2>&1; then
+                if write_snell_config 0.0.0.0:16386 "${psk}" 1.1.1.1 off "" false 6 default default >/dev/null 2>&1; then
                     printf '%s=accepted\n' "${length}"
                 else
                     printf '%s=rejected\n' "${length}"
                 fi
             done
             utf8_psk='密钥密钥'
-            if write_snell_config 16386 "${utf8_psk}" false 1.1.1.1 off "" false 6 default default >/dev/null 2>&1; then
+            if write_snell_config 0.0.0.0:16386 "${utf8_psk}" 1.1.1.1 off "" false 6 default default >/dev/null 2>&1; then
                 printf 'utf8-12=accepted\n'
             else
                 printf 'utf8-12=rejected\n'
             fi
             utf8_psk=''
             for ((i = 0; i < 86; i++)); do utf8_psk+='密'; done
-            if write_snell_config 16386 "${utf8_psk}" false 1.1.1.1 off "" false 6 default default >/dev/null 2>&1; then
+            if write_snell_config 0.0.0.0:16386 "${utf8_psk}" 1.1.1.1 off "" false 6 default default >/dev/null 2>&1; then
                 printf 'utf8-258=accepted\n'
             else
                 printf 'utf8-258=rejected\n'
@@ -1064,7 +1146,7 @@ class SnellManagerTests(unittest.TestCase):
             ensure_snell_install_dependencies() { return 0; }
             choose_update_version() { printf -v "$1" '%s' '6.0.0rc'; }
             backup_path_for_rollback() { printf 'backup-called' >&2; return 99; }
-            download_and_install_snell_binary() { printf 'download-called' >&2; return 99; }
+            stage_snell_binary() { printf 'download-called' >&2; return 99; }
             if update_snell_server; then
                 printf 'rc=0'
             else
@@ -1109,12 +1191,173 @@ class SnellManagerTests(unittest.TestCase):
         self.assertNotIn("backup-called", result.stderr)
         self.assertIn("listen", result.stderr)
 
+    def test_update_stages_artifact_before_mutating_installation(self) -> None:
+        scenarios = {
+            "download": "下载失败",
+            "checksum": "SHA256 校验失败",
+            "unzip": "解压失败",
+            "missing-binary": "压缩包中未找到 snell-server",
+            "downgrade": "目标版本不支持多地址监听",
+            "listen-changed": "操作期间监听配置已变更",
+            "restart": "旧 Snell 服务已恢复运行",
+            "restart-inactive": "旧 Snell 服务未能自动恢复",
+            "success": "已更新并重启",
+        }
+        for scenario, message in scenarios.items():
+            with self.subTest(scenario=scenario):
+                result = run_bash(
+                    f"scenario={scenario}\n"
+                    + textwrap.dedent(
+                        """
+                        tmp_dir="$(mktemp -d)" || exit 1
+                        trap 'rm -rf "${tmp_dir}"' EXIT
+                        mkdir "${tmp_dir}/stage" "${tmp_dir}/installed" || exit 1
+                        export TMPDIR="${tmp_dir}/stage"
+                        SNELL_CONFIG_DIR="${tmp_dir}/installed"
+                        SNELL_BINARY_PATH="${SNELL_CONFIG_DIR}/snell-server"
+                        SNELL_CONFIG_FILE="${SNELL_CONFIG_DIR}/snell-server.conf"
+                        SNELL_VERSION_FILE="${SNELL_CONFIG_DIR}/version.txt"
+                        SNELL_SERVICE_FILE="${SNELL_CONFIG_DIR}/snell.service"
+                        ARCH=amd64
+                        printf 'old binary\\n' > "${SNELL_BINARY_PATH}"
+                        printf '6.0.0rc\\n' > "${SNELL_VERSION_FILE}"
+                        printf '# custom unit\\n' > "${SNELL_SERVICE_FILE}"
+                        cat > "${SNELL_CONFIG_FILE}" <<'EOF'
+                        [snell-server]
+                        listen = 127.0.0.1:7177, [fd00::42]:7177
+                        psk = abcdefghijkl
+                        version = 6
+                        EOF
+                        cp -R "${SNELL_CONFIG_DIR}" "${tmp_dir}/original" || exit 1
+                        ensure_snell_install_dependencies() { :; }
+                        ensure_snell_validation_dependencies() { :; }
+                        choose_update_version() {
+                            if [ "${scenario}" = downgrade ]; then
+                                printf -v "$1" '%s' '5.0.1'
+                            else
+                                printf -v "$1" '%s' '6.0.0'
+                            fi
+                        }
+                        show_client_config() { :; }
+                        wait_for_snell_runtime_core() { [ "$1" = 7177 ]; }
+                        SNELL_EXPECTED_SHA256=""
+                        if [ "${scenario}" = checksum ]; then
+                            SNELL_EXPECTED_SHA256="$(printf '%064d' 0)"
+                        fi
+                        curl() {
+                            touch "${tmp_dir}/download_attempted" || return 1
+                            if [ "${scenario}" = listen-changed ]; then
+                                sed 's/127[.]0[.]0[.]1/192.0.2.7/' "${SNELL_CONFIG_FILE}" > "${tmp_dir}/original/snell-server.conf" || return 1
+                                cp "${tmp_dir}/original/snell-server.conf" "${SNELL_CONFIG_FILE}" || return 1
+                            fi
+                            printf 'staged archive\\n' > "${@: -1}" || return 1
+                            [ "${scenario}" != download ]
+                        }
+                        unzip() {
+                            case "${scenario}" in
+                                unzip) return 1 ;;
+                                missing-binary) return 0 ;;
+                                *) printf 'new binary\\n' > "${@: -1}/snell-server" ;;
+                            esac
+                        }
+                        systemctl() {
+                            printf '%s\\n' "$*" >> "${tmp_dir}/calls"
+                            if [[ "${scenario}" == restart* ]] && [ "$1" = restart ] \\
+                                && [ ! -f "${tmp_dir}/restart_failed" ]; then
+                                touch "${tmp_dir}/restart_failed"
+                                return 1
+                            fi
+                            if [ "${scenario}" = restart-inactive ] && [ "$1" = is-active ]; then
+                                return 1
+                            fi
+                        }
+
+                        if update_snell_server; then
+                            [ "${scenario}" = success ] || exit 1
+                            [ "$(cat "${SNELL_BINARY_PATH}")" = 'new binary' ] || exit 1
+                            [ -x "${SNELL_BINARY_PATH}" ] || exit 1
+                            [ "$(cat "${SNELL_VERSION_FILE}")" = '6.0.0' ] || exit 1
+                            [ "$(read_ini_value listen "${SNELL_CONFIG_FILE}")" = '127.0.0.1:7177, [fd00::42]:7177' ] || exit 1
+                            grep -qx 'restart snell' "${tmp_dir}/calls" || exit 1
+                        elif [[ "${scenario}" == restart* ]]; then
+                            for file in snell-server snell-server.conf version.txt snell.service; do
+                                cmp "${SNELL_CONFIG_DIR}/${file}" "${tmp_dir}/original/${file}" || exit 1
+                            done
+                            [ "$(grep -cx 'restart snell' "${tmp_dir}/calls")" = 2 ] || exit 1
+                            grep -qx 'is-active --quiet snell' "${tmp_dir}/calls" || exit 1
+                        else
+                            [ "${scenario}" != success ] || exit 1
+                            diff -r "${tmp_dir}/original" "${SNELL_CONFIG_DIR}" || exit 1
+                            [ ! -e "${tmp_dir}/calls" ] || exit 1
+                        fi
+                        if [ "${scenario}" = downgrade ]; then
+                            [ ! -e "${tmp_dir}/download_attempted" ] || exit 1
+                        else
+                            [ -e "${tmp_dir}/download_attempted" ] || exit 1
+                        fi
+                        [ -z "$(ls -A "${TMPDIR}")" ] || exit 1
+                        """
+                    )
+                )
+                self.assert_success(result)
+                self.assertIn(message, result.stdout + result.stderr)
+                if scenario == "restart-inactive":
+                    self.assertNotIn("旧 Snell 服务已恢复运行", result.stdout)
+
+    def test_config_and_takeover_keep_listen_edited_during_confirmation(self) -> None:
+        for action in ("modify_snell_config", "run_legacy_takeover"):
+            with self.subTest(action=action):
+                result = run_bash(
+                    f"action={action}\n"
+                    + textwrap.dedent(
+                        """
+                        tmp_dir="$(mktemp -d)" || exit 1
+                        trap 'rm -rf "${tmp_dir}"' EXIT
+                        SNELL_CONFIG_DIR="${tmp_dir}"
+                        SNELL_CONFIG_FILE="${tmp_dir}/snell-server.conf"
+                        SNELL_VERSION_FILE="${tmp_dir}/version.txt"
+                        SNELL_BINARY_PATH="${tmp_dir}/snell-server"
+                        OLD_SNELL_CONFIG_FILE="${tmp_dir}/config.conf"
+                        OLD_SNELL_VERSION_FILE="${tmp_dir}/ver.txt"
+                        OLD_SNELL_SERVICE_FILE="${tmp_dir}/snell-server.service"
+                        config_file="${SNELL_CONFIG_FILE}"
+                        if [ "${action}" = run_legacy_takeover ]; then
+                            config_file="${OLD_SNELL_CONFIG_FILE}"
+                        fi
+                        write_fixture_config() {
+                            cat > "${config_file}" <<EOF
+                        [snell-server]
+                        listen = $1:7177
+                        psk = abcdefghijkl
+                        dns = 1.1.1.1
+                        version = 6
+                        EOF
+                        }
+                        write_fixture_config 0.0.0.0 || exit 1
+                        is_port_in_use() { return 1; }
+                        ensure_snell_install_dependencies() { :; }
+                        show_config_change_summary() { write_fixture_config 127.0.0.1; }
+                        ui_confirm_token() { write_fixture_config 127.0.0.1; }
+                        systemctl() { return 1; }
+                        backup_path_for_rollback() { touch "${tmp_dir}/mutation"; }
+                        write_config_from_legacy() { touch "${tmp_dir}/mutation"; }
+                        if "${action}" <<< $'\\n\\n\\n\\n\\n\\n\\n\\n'; then
+                            exit 1
+                        fi
+                        [ ! -e "${tmp_dir}/mutation" ] || exit 1
+                        [ "$(read_ini_value listen "${config_file}")" = '127.0.0.1:7177' ]
+                        """
+                    )
+                )
+                self.assert_success(result)
+                self.assertIn("操作期间监听配置已变更", result.stderr)
+
     def test_write_config_rejects_multiline_obfs_host(self) -> None:
         result = run_bash(
             """
             SNELL_CONFIG_DIR="$(mktemp -d)"
             SNELL_CONFIG_FILE="${SNELL_CONFIG_DIR}/snell-server.conf"
-            if write_snell_config 16386 "psk" false "1.1.1.1" tls $'a.com\\ntfo = true' false 5; then
+            if write_snell_config 0.0.0.0:16386 "psk" "1.1.1.1" tls $'a.com\\ntfo = true' false 5; then
                 printf "unexpected-success"
             else
                 printf "rejected"
@@ -1130,7 +1373,7 @@ class SnellManagerTests(unittest.TestCase):
             """
             SNELL_CONFIG_DIR="$(mktemp -d)"
             SNELL_CONFIG_FILE="${SNELL_CONFIG_DIR}/snell-server.conf"
-            write_snell_config 16386 "safe-psk" false "1.1.1.1, 9.9.9.9" off "" false 5
+            write_snell_config 0.0.0.0:16386 "safe-psk" "1.1.1.1, 9.9.9.9" off "" false 5
             stat_mode="$(stat -c "%a" "${SNELL_CONFIG_FILE}" 2>/dev/null || stat -f "%Lp" "${SNELL_CONFIG_FILE}")"
             printf "mode=%s" "${stat_mode}"
             rm -rf "${SNELL_CONFIG_DIR}"
@@ -1144,7 +1387,7 @@ class SnellManagerTests(unittest.TestCase):
             """
             mkdir() { :; }
             atomic_replace_file() { cat; }
-            write_snell_config 16386 safe-psk false 1.1.1.1 http gateway.icloud.com false 5
+            write_snell_config 0.0.0.0:16386 safe-psk 1.1.1.1 http gateway.icloud.com false 5
             """
         )
         self.assert_success(result)
@@ -1156,7 +1399,7 @@ class SnellManagerTests(unittest.TestCase):
             """
             mkdir() { :; }
             atomic_replace_file() { cat; }
-            write_snell_config 16386 abcdefghijkl false 1.1.1.1 http gateway.icloud.com false 6 default default
+            write_snell_config 0.0.0.0:16386 abcdefghijkl 1.1.1.1 http gateway.icloud.com false 6 default default
             """
         )
         self.assert_success(result)
@@ -1166,15 +1409,14 @@ class SnellManagerTests(unittest.TestCase):
         self.assertIn("mode = default", result.stdout)
         self.assertIn("dns-ip-preference = default", result.stdout)
 
-    def test_legacy_v6_takeover_forces_obfs_off(self) -> None:
+    def test_legacy_v6_takeover_preserves_listen_and_forces_obfs_off(self) -> None:
         result = run_bash(
             """
             mkdir() { :; }
             atomic_replace_file() { cat; }
             write_systemd_service() { :; }
-            LEGACY_PORT=16386
+            LEGACY_LISTEN='[::1]:16386'
             LEGACY_PSK=abcdefghijkl
-            LEGACY_IPV6=false
             LEGACY_DNS=1.1.1.1
             LEGACY_OBFS=http
             LEGACY_OBFS_HOST=gateway.icloud.com
@@ -1186,6 +1428,7 @@ class SnellManagerTests(unittest.TestCase):
             """
         )
         self.assert_success(result)
+        self.assertIn("listen = [::1]:16386", result.stdout)
         self.assertIn("obfs = off", result.stdout)
         self.assertNotIn("obfs-host =", result.stdout)
         self.assertIn("version = 6", result.stdout)
