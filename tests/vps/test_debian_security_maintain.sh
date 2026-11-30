@@ -105,6 +105,84 @@ EOF
     if apt_data sources "$work" > /dev/null 2>&1; then fail "接受了浮动的 Debian 源"; fi
 )
 
+test_local_policy() (
+    work="$tmp/policy"
+    mkdir "$work"
+    policy="$work/99local-security-upgrades"
+    printf '%s\n' 'origin=Debian,codename=bookworm,label=Debian,site=fixture.invalid' > "$work/origins"
+    policy_text > "$policy"
+    # 模拟镜像改变后需要重写，文件中的运维规则必须保留。
+    sed 's/site=fixture.invalid/site=old.invalid/' "$policy" > "$work/old"
+    cp "$work/old" "$policy"
+    printf '%s\n' 'Unattended-Upgrade::Package-Blacklist { "example"; };' >> "$policy"
+    cp "$policy" "$work/before"
+    apt_data() { [[ $1 == policy-preflight || $effective == yes ]]; }
+    effective=no
+    if (select_policy) > "$work/result" 2>&1; then fail "本地规则会在重写时丢失"; fi
+    contains "$(cat "$work/result")" "Package-Blacklist"
+    cmp "$policy" "$work/before"
+    # 真实预检可能先因旧镜像站点退出，此时仍须显示文件和未受管字段。
+    apt_data() { return 1; }
+    if (select_policy) > "$work/result" 2>&1; then fail "预检冲突被忽略"; fi
+    contains "$(cat "$work/result")" "Package-Blacklist"
+    contains "$(cat "$work/result")" "$policy"
+    apt_data() { [[ $1 == policy-preflight || $effective == yes ]]; }
+    effective=yes
+    select_policy
+    [[ ! -e $work/owned-policy ]] || fail "自定义文件被接管"
+    sed 's/Automatic-Reboot "false"/Automatic-Reboot "true"/' "$work/old" > "$policy"
+    effective=no
+    if (select_policy) > "$work/result" 2>&1; then fail "覆盖了管理员修改的已有设置"; fi
+    contains "$(cat "$work/result")" "Automatic-Reboot"
+    cp "$work/old" "$policy"
+    select_policy
+    cmp "$policy" "$work/owned-policy"
+    printf '%s\n' '// concurrent edit' >> "$policy"
+    if (configure_updates) > "$work/result" 2>&1; then fail "并发修改被覆盖"; fi
+    contains "$(cat "$work/result")" "已保留"
+)
+
+test_failure_log() (
+    work="$tmp/logtest"
+    mkdir "$work"
+    log="$work/run.log"
+    # shellcheck disable=SC2329
+    apt_python() { echo 'bookworm-security/main/amd64 缺少 Packages ssh://test.invalid/private /var/lib/apt/lists/test.invalid_Packages' >&2; return 1; }
+    if apt_data indexes "$work" apply > "$work/output" 2>&1; then fail "吞掉了校验失败"; fi
+    cmp "$log" "$work/output"
+    contains "$(cat "$log")" "bookworm-security/main/amd64"
+    [[ $(cat "$log") != *test.invalid* ]] || fail "日志暴露了来源地址"
+)
+
+test_rollback_respects_new_edit() (
+    work=$(mktemp -d "$tmp/rollback.XXXXXX")
+    policy="$tmp/rollback.conf"
+    backup='' staged="$tmp/rollback.staged" pending_policy=yes timers_touched=no transaction=未开始 phase=测试
+    printf 'generated\n' > "$work/policy"
+    printf 'generated\n' > "$staged"
+    ln "$staged" "$policy"
+    printf 'administrator edit\n' > "$policy"
+    if (trap exit_report EXIT; exit 1) > "$tmp/rollback-output" 2>&1; then fail "预期失败退出"; fi
+    contains "$(cat "$policy")" "administrator edit"
+    contains "$(cat "$tmp/rollback-output")" "已保留当前状态"
+)
+test_failed_create_keeps_equal_admin_file() (
+    work=$(mktemp -d "$tmp/no-create.XXXXXX")
+    policy="$tmp/equal.conf" staged="$tmp/new.staged"
+    backup='' pending_policy=yes timers_touched=no transaction=未开始 phase=测试
+    printf 'generated\n' > "$work/policy"
+    cp "$work/policy" "$staged"
+    cp "$work/policy" "$policy"
+    if (trap exit_report EXIT; exit 1) > "$tmp/no-create-output" 2>&1; then fail "预期失败退出"; fi
+    contains "$(cat "$policy")" "generated"
+)
+test_failed_create_keeps_equal_admin_file
+
+test_rollback_respects_new_edit
+
+test_local_policy
+test_failure_log
+
 test_cloud_kernel
 test_timer_state
 if [[ -x /usr/bin/python3 ]] && /usr/bin/python3 -I -c 'import apt_pkg' 2>/dev/null; then

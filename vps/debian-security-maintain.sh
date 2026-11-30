@@ -19,9 +19,15 @@ Debian 12 Bookworm 安全维护（systemd）
 EOF
 }
 
+log=''
+redact_urls() {
+    sed "$@" -E 's#[[:alpha:]][[:alnum:]+.-]*://[^[:space:]]+#[repo]#g; s#(mirror\+file|file|copy):/[^[:space:]]+#[repo]#g; s#(/[^[:space:]]*)?/lists/([^[:space:]]+)#[apt-index]#g'
+}
+
 message() {
     local tag=$1 color=$2
     shift 2
+    if [[ -n $log ]]; then printf '%s %s\n' "$tag" "$*" | redact_urls >> "$log"; fi
     if [[ -t 1 && -z ${NO_COLOR:-} && ${TERM:-} != dumb ]]; then
         printf '\033[%sm%s\033[0m %s\n' "$color" "$tag" "$*"
     else
@@ -37,8 +43,23 @@ stage() { phase=$1; message '>>>' 34 "$phase"; }
 
 # 通过 APT 的原生目标定位生效条目。保留源选项，只收窄二进制仓库及发行代号。
 apt_data() {
+    local rc=0 fd=1 output="$2/apt-diagnostic"
+    apt_python "$@" 2>&1 | redact_urls > "$output" || rc=$?
+    if ((rc)); then fd=2; fi
+    if [[ -n $log ]]; then
+        tee -a "$log" < "$output"
+    else
+        cat "$output"
+    fi >&"$fd"
+    if grep -q '^\[WARN\]' "$output"; then warnings=$((warnings + 1)); fi
+    return "$rc"
+}
+
+apt_python() {
     /usr/bin/python3 -I - "$@" <<'PY'
-import datetime
+from collections import Counter
+import tempfile
+import time
 import hashlib
 import json
 import re
@@ -104,12 +125,18 @@ def check_options(options, location):
             or (key in {"check-valid-until","check-date"} and value.lower() not in {"yes","1","true"})):
             fail(f"{location} 禁用了 APT 安全检查 ({key})")
 
+def validation_options(options, location):
+    saved = {key: options[key] for key in ("signed-by", "date-max-future", "valid-until-min", "valid-until-max")
+             if key in options}
+    saved["location"] = location
+    return saved
+
 def write_sources():
     targets = apt_targets(["--no-release-info", "-o", "Dir::Cache::pkgcache=",
                            "-o", "Dir::Cache::srcpkgcache="], ["SOURCESENTRY", "RELEASE"], "Created-By: Packages")
     selected = set()
     output = {"list": [], "sources": []}
-    keyrings = {}
+    source_options = {}
     for entry in sorted({row[0] for row in targets}):
         path, number = entry.rsplit(":", 1)
         raw = Path(path).read_text()
@@ -119,7 +146,7 @@ def write_sources():
             sections = re.split(r"\n{2,}", clean.strip("\n"))
             section = apt_pkg.TagSection(sections[idx] + "\n")
             options = {k.lower(): section[k] for k in section.keys()}
-            for uri in options["uris"].split():
+            for uri_number, uri in enumerate(options["uris"].split(), 1):
                 suites = select(uri, options["suites"].split(), options.get("signed-by", ""), entry)
                 if not suites:
                     continue
@@ -129,7 +156,7 @@ def write_sources():
                 if not any(k.startswith("/") for k in signing.split()):
                     stanza["signed-by"] = (archive_key + " " + signing).strip()
                 output["sources"].append("\n".join(f"{k}: {v}" for k, v in stanza.items()) + "\n")
-                keyrings[f"debian.sources:{len(output['sources'])}"] = stanza["signed-by"].split()
+                source_options[f"debian.sources:{len(output['sources'])}"] = validation_options(stanza, f"{entry} URI#{uri_number}")
                 selected.update(suites)
         else:
             line = raw.splitlines()[idx].split("#", 1)[0].strip()
@@ -146,7 +173,7 @@ def write_sources():
                 opts["signed-by"] = (archive_key + "," + signing).rstrip(",")
             rendered = " ".join(f"{k}={v}" for k, v in opts.items())
             output["list"].append(f"deb [{rendered}] {uri} {suite}{components}")
-            keyrings[f"debian.list:{len(output['list'])}"] = opts["signed-by"].split(",")
+            source_options[f"debian.list:{len(output['list'])}"] = validation_options(opts, entry)
             selected.add(suite)
     if not {"bookworm", "bookworm-security"} <= selected:
         fail("缺少固定代号的 Bookworm 主库或安全库；自建镜像请指定 Debian 归档 Signed-By")
@@ -155,32 +182,177 @@ def write_sources():
     patterns = [origin + ",site=" + site for origin in base_origins
                 for site in sorted(debian_sites["bookworm-security" if "label=Debian-Security" in origin else "bookworm"])]
     (work / "origins").write_text("\n".join(patterns) + "\n")
-    (work / "keys.json").write_text(json.dumps(keyrings))
+    (work / "source-options.json").write_text(json.dumps(source_options))
     for suffix, entries in output.items():
         (work / "sources" / ("debian." + suffix)).write_text("\n".join(entries) + "\n")
 
+def check_release_dates(section, options, suite):
+    def seconds(option, setting, default=0):
+        # APT 2.6: 非零的来源选项优先，其次按 Release Label 设置，最后使用全局值。
+        global_value = config.find_i("Acquire::" + setting, default)
+        value = config.find_i(f"Acquire::{setting}::{section['Label']}", global_value)
+        return int(options.get(option, 0)) or value
+
+    date = apt_pkg.str_to_time(section["Date"])
+    now = int(time.time())
+    if date > now + seconds("date-max-future", "Max-FutureTime", 10):
+        fail(f"{suite} 签名清单尚未生效，请检查系统时间")
+    until = apt_pkg.str_to_time(section["Valid-Until"]) if "Valid-Until" in section else None
+    minimum = seconds("valid-until-min", "Min-ValidTime")
+    maximum = seconds("valid-until-max", "Max-ValidTime")
+    if minimum and until is not None:
+        until = max(until, date + minimum)
+    if maximum:
+        until = min(until, date + maximum) if until is not None else date + maximum
+    if until is not None and now > until:
+        fail(f"{suite} 缓存已过期，请检查系统时间并刷新索引")
+
+def signed_release(prefix, options, suite, method_config, location):
+    # 快照保证验签与解析读取相同的字节，即使另一个 APT 进程正在刷新缓存。
+    release = Path(str(prefix) + "InRelease")
+    inline = release.is_file()
+    if not inline:
+        release = Path(str(prefix) + "Release")
+    data = release.read_bytes()
+    # gpgv 收到原生 601 配置后会以 APT sandbox 用户运行，仅公开这份只读签名快照。
+    with tempfile.TemporaryDirectory(prefix="debian-release-", dir="/tmp") as temp:
+        directory = Path(temp)
+        directory.chmod(0o711)
+        snapshot = directory / "Release"
+        snapshot.write_bytes(data)
+        snapshot.chmod(0o644)
+        signature = snapshot
+        if not inline:
+            signature = directory / "Release.gpg"
+            signature.write_bytes(Path(str(release) + ".gpg").read_bytes())
+            signature.chmod(0o644)
+        keys = ",".join(key if key.startswith("/") else key.upper()
+                        for key in options["signed-by"].replace(",", " ").split())
+        request = f"600 URI Acquire\nURI: gpgv:{signature}\nFilename: {snapshot}\nSigned-By: {keys}\n\n"
+        result = subprocess.run(["/usr/lib/apt/methods/gpgv"], input=method_config + request,
+                                text=True, capture_output=True)
+    if result.returncode or "201 URI Done" not in result.stdout.splitlines():
+        fail(f"{location} 缓存未通过该源 Signed-By 校验")
+    body = data.decode().replace("\r\n", "\n")
+    if inline:
+        body = "\n".join(line.rstrip(" \t\r") for line in body.split("\n"))
+        armor, separator, payload = body.partition("\n\n")
+        body, terminator, _ = payload.partition("\n-----BEGIN PGP SIGNATURE-----")
+        if not (armor.split("\n", 1)[0] == "-----BEGIN PGP SIGNED MESSAGE-----" and separator and terminator):
+            fail(f"{suite} InRelease 格式无效")
+        body = re.sub(r"^- ", "", body, flags=re.M)
+    section = apt_pkg.TagSection(body.rstrip("\n") + "\n")
+    label = "Debian-Security" if suite == "bookworm-security" else "Debian"
+    if suite not in allowed or (section["Codename"], section["Origin"], section["Label"]) != (suite, "Debian", label):
+        fail(f"{suite} 签名清单的发行代号或来源不符")
+    check_release_dates(section, options, location)
+    hashes = {}
+    for line in section["SHA256"].splitlines():
+        if line.strip():
+            digest, size, key = line.split()
+            if not re.fullmatch("[0-9a-f]{64}", digest) or not size.isdecimal() or key in hashes:
+                fail(f"{suite} SHA256 清单记录无效")
+            hashes[key] = (digest, int(size))
+    if not hashes:
+        fail(f"{suite} 缺少 SHA256 清单")
+    print(f"[i] {suite} 索引发布于 {section['Date']}", flush=True)
+    return section, hashes
+
 def validate_indexes():
-    options = sys.argv[3:]
-    fields = ["RELEASE","CODENAME","ORIGIN","LABEL","TRUSTED","ARCHITECTURE","COMPONENT","FILENAME"]
-    rows = apt_targets(options, fields, "Created-By: Packages")
+    preview = sys.argv[3] == "preview"
+    hint = "请执行正常维护以刷新" if preview else "刷新后仍缺失，请检查仓库与本机索引"
+    options = ["-c", str(work / ("sim.conf" if preview else "scope.conf"))]
+    source_options = json.loads((work / "source-options.json").read_text())
+    fields = ["URI", "CODENAME", "ORIGIN", "LABEL", "TRUSTED", "FILENAME"]
+    available = {uri: (codename, origin, label, trusted, Path(filename))
+                 for uri, codename, origin, label, trusted, filename in apt_targets(options, fields, "Created-By: Packages")}
+    fields = ["URI", "RELEASE", "BASE_URI", "SOURCESENTRY", "METAKEY", "ARCHITECTURE",
+              "COMPONENT", "FILENAME", "Force-Support-For-All"]
+    configured = apt_targets([*options, "--no-release-info"], fields, "Created-By: Packages")
+    # 同一个 URI/suite 的不同组件共享 APT 的 Release 选项；来源中非零的时间设置覆盖缺省值。
+    by_release = {}
+    for _, _, base, entry, *_ in configured:
+        source = source_options[Path(entry).name]
+        merged = by_release.setdefault(base, dict(source))
+        for name in ("date-max-future", "valid-until-min", "valid-until-max"):
+            if int(source.get(name, 0)):
+                merged[name] = source[name]
+    method_config = "601 Configuration\n" + subprocess.check_output(
+        ["apt-config", *options, "dump", "--no-empty", "--format", "Config-Item: %F=%V\n"], text=True
+    ) + "\n"
     native = config.find("APT::Architecture")
-    actual = set()
-    for suite, codename, origin, label, trust, arch, component, filename in rows:
-        expected = "Debian-Security" if suite == "bookworm-security" else "Debian"
-        if (suite not in allowed or (codename, origin, label, trust) != (suite, "Debian", expected, "yes")
-            or not Path(filename).is_file()):
-            fail(f"索引认证、代号或来源不符 ({suite}, {origin}, {label})")
-        if arch == native and component == "main":
-            actual.add(suite)
-    # 逐项核对，以免缺失某个已启用镜像/架构的索引时仍通过预演。
-    key = ["URI"]
-    configured = apt_targets([*options, "--no-release-info"], key, "Created-By: Packages")
-    available = apt_targets(options, key, "Created-By: Packages")
-    # Architecture: all 目标可由本机架构索引携带，APT 会自动省略。
-    needed = {r[0] for r in configured if "/binary-all/" not in r[0]}
-    if not needed.issubset({r[0] for r in available}) or not {"bookworm","bookworm-security"} <= actual:
-        fail("本机索引不完整，无法确认升级计划；请执行正常维护以刷新")
-    print("[OK] 已验证软件包索引  " + " / ".join(sorted(actual)))
+    core_suites = {"bookworm", "bookworm-security"}
+    core_found = set()
+    releases = {}
+    empty = Counter()
+    unsupported = set()
+    for uri, suite, base, entry, key, arch, component, filename, force_all in configured:
+        target = f"{suite}/{component}/{arch}（{source_options[Path(entry).name]['location']}）"
+        if base not in releases:
+            prefix = Path(filename).parent / apt_pkg.uri_to_filename(base)
+            try:
+                releases[base] = signed_release(prefix, by_release[base], suite, method_config, target)
+            except FileNotFoundError:
+                fail(f"{target} 缺少签名清单或签名文件；{hint}")
+            except (KeyError, OSError, ValueError, TypeError, AttributeError, OverflowError) as exc:
+                fail(f"{target} 无法读取或解析签名清单（{type(exc).__name__}）")
+        section, hashes = releases[base]
+        architectures = section.get("Architectures", "").split()
+        core = suite in core_suites and arch == native and component == "main"
+        if uri not in available and arch == "all" and force_all != "yes" and (
+            (architectures and "all" not in architectures)
+            or "Packages" in section.get("No-Support-for-Architecture-all", "").split()
+        ):
+            continue
+        foreign_unlisted = arch not in (native, "all") and architectures and arch not in architectures
+        if key not in hashes:
+            # 仅在签名清单明确不支持外部架构、且没有发布该目标时跳过。
+            # 如果有其他算法或压缩文件的记录，缺少未压缩 SHA256 仍是错误。
+            components = section.get("Components", "").split()
+            known_component = any(c == component or c.rsplit("/", 1)[-1] == component for c in components)
+            if foreign_unlisted and known_component and uri not in available:
+                filenames = (line.split()[-1] for field in ("SHA256", "SHA512", "SHA1", "MD5Sum")
+                             for line in section.get(field, "").splitlines() if line.strip())
+                if not any(name == key or name.startswith(key + ".") for name in filenames):
+                    unsupported.add((suite, arch))
+                    continue
+            fail(f"{target} 签名清单缺少未压缩 Packages 的 SHA256，请核对来源组件和架构")
+        digest, size = hashes[key]
+        if size == 0:
+            if core or digest != hashlib.sha256(b"").hexdigest():
+                fail(f"{target} 必需索引为空或空索引摘要不匹配")
+            empty[suite] += 1
+            if foreign_unlisted:
+                unsupported.add((suite, arch))
+            if uri not in available:
+                continue
+        if uri not in available:
+            fail(f"{target} 缺少 Packages，签名清单预期 {size} 字节；{hint}")
+        codename, origin, label, trusted, path = available[uri]
+        if (codename, origin, label, trusted) != (suite, "Debian", section["Label"], "yes"):
+            fail(f"{target} 本机索引的发行代号、来源或信任状态不符")
+        if not path.is_file():
+            fail(f"{target} 缺少 Packages，签名清单预期 {size} 字节；{hint}")
+        # update 的缓存命中可复用旧文件，即使正式维护也要核对解压后的摘要。
+        with subprocess.Popen(["/usr/lib/apt/apt-helper", "cat-file", str(path)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as reader:
+            actual = hashlib.file_digest(reader.stdout, "sha256").hexdigest()
+            if reader.wait() or actual != digest:
+                fail(f"{target} 本机 Packages 与签名清单不匹配，预期 {size} 字节")
+        if core:
+            core_found.add(suite)
+    for suite in sorted(core_suites - core_found):
+        fail(f"{suite}/main/{native} 缺少必需的本机架构索引；{hint}")
+    for suite, count in sorted(empty.items()):
+        print(f"[i] {suite} 有 {count} 个空索引，无需下载")
+    if unsupported:
+        packages = subprocess.check_output(["dpkg-query", "-W", "-f=${db:Status-Status} ${Architecture}\\n"], text=True)
+        installed = {line.split()[1] for line in packages.splitlines() if line.startswith("installed ")}
+        for suite, arch in sorted(unsupported):
+            if arch in installed:
+                print(f"[WARN] {suite} 未发布 {arch} 索引，本机已安装此架构的软件包，请核对更新覆盖")
+            else:
+                print(f"[i] {suite} 未发布外部架构 {arch}，已跳过")
+    print("[OK] 已验证软件包索引  " + " / ".join(sorted({suite for _, suite, *_ in configured})))
 
 def check_daily_origins():
     # 定时任务使用全局索引。检查是否有额外来源会被 Debian 的 Origin 规则误选。
@@ -235,45 +407,6 @@ def check_policy():
     if errors:
         fail("待设置或存在覆盖的配置项  " + ", ".join(errors))
 
-def cache_dates():
-    from email.utils import parsedate_to_datetime
-    # 复用 APT 的验签方法，保留 Signed-By 指纹和子密钥限制。
-    options = ["-c", str(work / "sim.conf")]
-    fields = ["RELEASE", "BASE_URI", "SOURCESENTRY", "METAKEY", "FILENAME"]
-    keyrings = json.loads((work / "keys.json").read_text())
-    releases = {}
-    for suite, base_uri, entry, metakey, filename in apt_targets(options, fields, "Created-By: Packages"):
-        prefix = Path(filename).parent / apt_pkg.uri_to_filename(base_uri)
-        keys = ",".join(keyrings[Path(entry).name])
-        stamp = (prefix, keys)
-        if stamp not in releases:
-            release = Path(str(prefix) + "InRelease")
-            signature = release
-            if not release.is_file():
-                release = Path(str(prefix) + "Release")
-                signature = Path(str(release) + ".gpg")
-            if not release.is_file() or not signature.is_file():
-                fail(f"{suite} 缺少签名的 Release 索引")
-            request = f"600 URI Acquire\nURI: gpgv:{signature}\nFilename: {release}\nSigned-By: {keys}\n\n"
-            result = subprocess.run(["/usr/lib/apt/methods/gpgv"], input=request, text=True, capture_output=True)
-            if result.returncode or "201 URI Done" not in result.stdout.splitlines():
-                fail(f"{suite} 缓存未通过该源 Signed-By 校验")
-            data = release.read_text()
-            date = re.search(r"^Date: (.+)$", data, re.M)
-            until = re.search(r"^Valid-Until: (.+)$", data, re.M)
-            hashes = re.search(r"^SHA256:\n((?: [^\n]+\n)+)", data, re.M)
-            if not date or not hashes:
-                fail(f"{suite} 索引元数据不完整")
-            print(f"[i] {suite} 索引发布于 {date[1]}", flush=True)
-            if until and parsedate_to_datetime(until[1]) <= datetime.datetime.now(datetime.timezone.utc):
-                fail(f"{suite} 索引已过期，请执行正常维护")
-            releases[stamp] = {path: digest for digest, _, path in
-                               (line.split() for line in hashes[1].splitlines())}
-        with subprocess.Popen(["/usr/lib/apt/apt-helper", "cat-file", filename], stdout=subprocess.PIPE) as reader:
-            digest = hashlib.file_digest(reader.stdout, "sha256").hexdigest()
-            if reader.wait() or digest != releases[stamp].get(metakey):
-                fail(f"{suite} 的 {metakey} 与签名索引不匹配")
-
 action = sys.argv[1]
 if action == "sources":
     write_sources()
@@ -286,8 +419,6 @@ elif action == "verify-scope":
         or config.find_b("Unattended-Upgrade::AutoFixInterruptedDpkg", True)
         or config.find_dir("Dir::State::lists").rstrip("/") != sys.argv[3]):
         fail("无人值守验证的来源或自动修复开关被其他配置覆盖")
-elif action == "dates":
-    cache_dates()
 else:
     check_policy()
 PY
@@ -325,7 +456,13 @@ exit_report() {
     local rc=$?
     trap - EXIT
     if [[ $pending_policy == yes ]]; then
-        if [[ -n $backup ]]; then
+        if [[ -n $backup && -e $staged ]]; then
+            info "本次配置尚未替换"
+        elif [[ -z $backup && ! $staged -ef $policy ]]; then
+            info "本次配置尚未创建或已被替换，保留当前状态"
+        elif [[ -L $policy || ! -f $policy ]] || ! cmp -s "$work/policy" "$policy"; then
+            warn "配置在验证期间发生变化，已保留当前状态${backup:+；原备份 $backup}"
+        elif [[ -n $backup ]]; then
             if cp -p -- "$backup" "$staged" && mv -fT -- "$staged" "$policy"; then
                 warn "已恢复原自动更新配置"
             else
@@ -355,7 +492,7 @@ exit_report() {
 # 将软件源地址从输出中移除，终端只保留进度与错误。pipefail 保留子命令失败状态。
 run_logged() {
     local rc=0
-    "$@" 2>&1 | sed -u -E 's#(https?|ftp)://[^[:space:]]+#[repo]#g' |
+    "$@" 2>&1 | redact_urls -u |
         awk -v logfile="$log" '
             { print >> logfile; fflush(logfile) }
             /^([EWN]:|Err:|dpkg: error)/ {print; fflush(); next}
@@ -418,45 +555,80 @@ timer_state() {
     return "$status"
 }
 
+# 仅归一化脚本拥有的值。同一站点规则可随镜像变化，额外指令必须保留下来。
+policy_shape() {
+    awk '
+        { sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, "") }
+        !NF || /^\/\// {next}
+        /^"origin=Debian,codename=bookworm(-security)?,label=Debian(-Security)?,site=[a-zA-Z0-9_.:-]*";$/ {
+            sub(/,site=[a-zA-Z0-9_.:-]*";$/, ",site=<site>\";")
+            if ($0 == previous) next
+        }
+        { print; previous=$0 }
+    ' "$1"
+}
+
 select_policy() {
     [[ ! -L $policy ]] || die "配置是符号链接，请核对 $policy"
     policy_text > "$work/policy"
     if [[ -e $policy ]]; then
         [[ -f $policy ]] || die "配置路径不是普通文件：$policy"
-        # 接管本脚本生成的配置，以及内容等价的旧版草稿。
-        if grep -Fxq "// Managed by debian-security-maintain.sh" "$policy" ||
-           cmp -s <(sed '/^\/\//d; /^[[:space:]]*$/d' "$policy") \
+        cp -p -- "$policy" "$work/local-policy"
+        policy_shape "$work/policy" > "$work/template.shape"
+        policy_shape "$work/local-policy" > "$work/local.shape"
+        if { grep -Fxq "// Managed by debian-security-maintain.sh" "$work/local-policy" &&
+             cmp -s "$work/template.shape" "$work/local.shape"; } ||
+           cmp -s <(sed '/^\/\//d; /^[[:space:]]*$/d' "$work/local-policy") \
                   <(policy_text legacy | sed '/^\/\//d; /^[[:space:]]*$/d'); then
-            touch "$work/owned-policy"
+            mv -- "$work/local-policy" "$work/owned-policy"
+        else
+            # 只打印字段名，保留管理员的值和注释的隐私。
+            awk 'NR==FNR {known[$0]=1; next} !($0 in known) {
+                if ($1=="#clear") $0=$2
+                if (match($0,/^[A-Za-z0-9_:#.-]+/)) print substr($0,1,RLENGTH)
+            }' "$work/template.shape" "$work/local.shape" | sort -u > "$work/local-fields"
         fi
     fi
-    apt_data policy-preflight "$work"
+    local fields=''
+    if [[ -f $work/local-fields ]]; then fields=$(paste -sd, "$work/local-fields"); fi
+    if ! apt_data policy-preflight "$work"; then
+        die "策略预检失败，请核对 APT 配置（本地文件 $policy）${fields:+，已保留字段 $fields}"
+    fi
     if [[ -e $policy ]]; then
         if cmp -s "$work/policy" "$policy"; then
             apt_data policy "$work" || die "受管配置的生效值存在覆盖，请核对 apt.conf"
         elif [[ ! -e $work/owned-policy ]]; then
-            apt_data policy "$work" || die "现有配置包含本地修改，请核对 $policy"
+            apt_data policy "$work" || die "已保留 $policy 中的本地修改，请核对 ${fields:-配置结构或来源规则}"
         fi
     fi
 }
 
 configure_updates() {
     if ! apt_data policy "$work"; then
-        if [[ -e $policy && ! -e $work/owned-policy ]]; then
-            die "请核对已有的本地配置：$policy"
-        fi
         if [[ -e $policy ]] && cmp -s "$work/policy" "$policy"; then
             die "配置文件已符合模板，但生效值存在覆盖，请检查 apt.conf"
         fi
         staged=$(mktemp "${policy%/*}/.debian-security-maintain.XXXXXX")
         install -m 644 "$work/policy" "$staged"
-        if [[ -e $policy ]]; then
+        if [[ -e $work/owned-policy ]]; then
+            if [[ -L $policy || ! -f $policy ]] || ! cmp -s "$policy" "$work/owned-policy"; then
+                die "配置包含本地或并发修改，已保留 $policy"
+            fi
             backup=$(mktemp /var/backups/99local-security-upgrades.XXXXXX)
-            cp -p -- "$policy" "$backup"
+            cp -p -- "$work/owned-policy" "$backup"
             info "原策略备份  $backup"
         fi
-        pending_policy=yes
-        mv -fT -- "$staged" "$policy"
+        if [[ -e $work/owned-policy ]]; then
+            if [[ -L $policy || ! -f $policy ]] || ! cmp -s "$policy" "$work/owned-policy"; then
+                die "配置在备份时发生变化，已保留 $policy"
+            fi
+            pending_policy=yes
+            mv -fT -- "$staged" "$policy"
+        else
+            # 第一次创建时原子拒绝已出现的文件。
+            pending_policy=yes
+            ln -T -- "$staged" "$policy" || die "配置已出现或无法创建，已保留 $policy"
+        fi
         apt_data policy "$work"
     fi
     # 使用每日任务的实际来源与索引验证策略，关闭该次验证的 dpkg 自动修复。
@@ -598,6 +770,7 @@ APT::Ignore-Hold "false";
 APT::Get::allow-change-held-packages "false";
 APT::Get::allow-downgrades "false";
 APT::Get::force-yes "false";
+Acquire::Check-Date "true";
 Acquire::Check-Valid-Until "true";
 EOF
     local -a apt_opts=(-c "$work/scope.conf")
@@ -617,8 +790,7 @@ EOF
     local holds report
     if [[ $preview == yes ]]; then
         stage "只读预演（本机缓存）"
-        apt_data indexes "$work" "${apt_opts[@]}"
-        apt_data dates "$work"
+        apt_data indexes "$work" preview
         local audit
         audit=$(dpkg --audit)
         [[ -z $audit ]] || die "$audit"
@@ -634,7 +806,7 @@ EOF
     system_snapshot >> "$log"
     stage "刷新并验证 Debian 索引"
     run_logged apt-get "${apt_opts[@]}" --error-on=any update
-    apt_data indexes "$work" "${apt_opts[@]}"
+    apt_data indexes "$work" apply
     health
     stage "升级软件包与维护工具"
     export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l APT_LISTCHANGES_FRONTEND=none UCF_FORCE_CONFFOLD=1
