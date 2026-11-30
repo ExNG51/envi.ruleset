@@ -32,10 +32,14 @@ test_cloud_kernel() (
     apt-cache() { echo " Candidate: 6.1.160-2"; }
     dpkg() { [[ $1 == --compare-versions && $2 == "$4" ]]; }
     boot_files_present() { [[ $1 == 6.1.0-42-cloud-amd64 ]]; }
-    output=$(restart_report 2>&1)
+    restart_report > "$tmp/restart-result" 2>&1
+    output=$(cat "$tmp/restart-result")
     contains "$output" "待重启"
+    [[ $reboot_target == 6.1.0-42-cloud-amd64 ]] || fail "未将同 ABI 内核更新交给末尾确认"
     boot_files_present() { return 1; }
-    output=$(restart_report 2>&1)
+    restart_report > "$tmp/restart-result" 2>&1
+    output=$(cat "$tmp/restart-result")
+    [[ -z $reboot_target ]] || fail "引导文件异常时仍允许重启"
     contains "$output" "先检查目标内核包"
     [[ $output != *请安排维护窗口* ]] || fail "引导文件异常时误报可重启"
 )

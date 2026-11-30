@@ -6,3 +6,4 @@ tests/vps/*
 !tests/vps/test_snell_manager_ui.sh
 !tests/vps/test_debian_security_maintain.sh
 !tests/vps/test_debian_security_indexes.py
+!tests/vps/test_debian_kernel_reboot.py

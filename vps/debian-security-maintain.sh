@@ -12,7 +12,7 @@ Debian 12 Bookworm 安全维护（systemd）
   bash debian-security-maintain.sh --help           显示帮助
 
 手动更新包括主库、安全库及已配置的 bookworm-updates，允许新增依赖。
-每日自动更新使用 Bookworm 主库与安全库。脚本保留本地配置，不主动重启。
+每日自动更新使用 Bookworm 主库与安全库。检测到内核待重启时，可在终端确认处理 GRUB 并立即重启，默认跳过。
 手动刷新限于所选 Debian 源；系统定时器按主机配置刷新索引。
 需要 python3-apt；Debian 云镜像通常已安装。
 退出码 0 完成（可能有待办），1 失败或缺少必要数据，2 参数错误。
@@ -20,6 +20,10 @@ EOF
 }
 
 log=''
+reboot_target=''
+grub_cfg=/boot/grub/grub.cfg
+grub_defaults=/etc/default/grub
+grub_backups=/var/backups
 redact_urls() {
     sed "$@" -E 's#[[:alpha:]][[:alnum:]+.-]*://[^[:space:]]+#[repo]#g; s#(mirror\+file|file|copy):/[^[:space:]]+#[repo]#g; s#(/[^[:space:]]*)?/lists/([^[:space:]]+)#[apt-index]#g'
 }
@@ -671,6 +675,7 @@ boot_files_present() {
 }
 
 restart_report() {
+    reboot_target=''
     local data state running target meta candidate dep kernel build installed
     if ! data=$(needrestart -b -r l); then data=""; warn "needrestart 检查失败"; fi
     printf '%s\n' "$data" >> "$log"
@@ -719,11 +724,213 @@ restart_report() {
     if [[ $reboot == no && $boot_ok == yes && $kernel_known == yes && $state == 1 ]]; then
         ok "当前未发现系统重启需求"
     elif [[ $reboot == yes && $boot_ok == yes ]]; then
+        reboot_target=${kernel:-${target:-}}
+        if [[ ! $reboot_target =~ ^[0-9][a-zA-Z0-9.+~-]*$ ]]; then reboot_target=''; fi
         warn "待重启  当前 $running / 预计 ${kernel:-${target:-未知}}，请安排维护窗口"
     fi
     local services
     services=$(awk '/^NEEDRESTART-SVC:/ {print $2}' <<< "$data")
     if [[ -n $services ]]; then warn "待重启服务"; printf '  %s\n' "$services" | sed '2,$s/^/  /'; fi
+}
+
+# 只识别 Debian 标准菜单中常规启动使用的字面默认项，保留自定义选择逻辑。
+grub_menu_default() {
+    awk '
+        /^[[:space:]]*set[[:space:]]+default=/ {
+            line=$0
+            sub(/^[[:space:]]*set[[:space:]]+default=/, "", line)
+            if (line == "\"${next_entry}\"") next
+            if (line !~ /^"[^"]+"$/) invalid=1
+            value=substr(line, 2, length(line)-2)
+            count++
+        }
+        END { if (invalid || count != 1) exit 1; print value }
+    ' "$1"
+}
+
+grub_first_boots_kernel() {
+    awk -v kernel="$2" '
+        $1=="menuentry" || $1=="submenu" {
+            if (!seen++) active=(/^menuentry[[:space:]]/ && /--class gnu-linux[[:space:]]/)
+            else active=0
+        }
+        active && /^}/ {active=0}
+        active && ($1=="linux" || $1=="linuxefi") {
+            images++; image=($2=="/vmlinuz-"kernel || $2=="/boot/vmlinuz-"kernel)
+        }
+        active && ($1=="initrd" || $1=="initrdefi") {
+            ramdisks++; ramdisk=($NF=="/initrd.img-"kernel || $NF=="/boot/initrd.img-"kernel)
+        }
+        END {exit !(images==1 && image && ramdisks==1 && ramdisk)}
+    ' "$1"
+}
+
+grub_ready() {
+    local target=$1 environment mount
+    boot_files_present "$target" || { warn "目标内核或 initramfs 缺失：$target"; return 1; }
+    [[ $(dpkg-query -W -f='${db:Status-Status}' "linux-image-$target" 2>/dev/null) == installed ]] ||
+        { warn "目标内核包尚未确认安装：linux-image-$target"; return 1; }
+    for mount in /boot /boot/efi; do
+        if findmnt --fstab --mountpoint "$mount" >/dev/null && ! mountpoint -q "$mount"; then
+            warn "请先挂载 $mount，再处理引导"
+            return 1
+        fi
+    done
+    if [[ ! -f $grub_cfg || -L $grub_cfg ]] ||
+       ! grep -Fxq '### BEGIN /etc/grub.d/10_linux ###' "$grub_cfg"; then
+        warn "请人工核对当前引导器及 Debian GRUB 菜单 $grub_cfg"
+        return 1
+    fi
+    grub-script-check "$grub_cfg" || { warn "现有 GRUB 菜单语法检查失败"; return 1; }
+    if [[ -e ${grub_cfg%/*}/grubenv ]]; then
+        environment=$(grub-editenv "${grub_cfg%/*}/grubenv" list) ||
+            { warn "无法读取 GRUB 启动环境"; return 1; }
+        if grep -q '^next_entry=.' <<< "$environment"; then
+            warn "GRUB 已指定下一次启动项，请先人工核对 next_entry"
+            return 1
+        fi
+    fi
+}
+
+# 定位唯一的旧内核赋值，只替换值。备份用原始字节，保留其他行及行尾注释。
+plan_grub_pin_edit() {
+    /usr/bin/python3 -I - "$grub_defaults" "$1" "$work" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+base, pin, work = Path(sys.argv[1]), sys.argv[2].encode(), Path(sys.argv[3])
+pattern = re.compile(rb"""^([ \t]*GRUB_DEFAULT=)(["'])""" + re.escape(pin) +
+                     rb"""\2(?=[ \t]*(?:#[^\r\n]*)?\r?$)""", re.M)
+matches = []
+for path in [base, *sorted(Path(str(base) + ".d").glob("*.cfg"))]:
+    if not path.is_file():
+        continue
+    data = path.read_bytes()
+    updated, count = pattern.subn(rb"\g<1>0", data)
+    if count:
+        if count != 1 or path.is_symlink() or matches:
+            sys.exit("固定内核的配置不唯一或为符号链接，请人工核对 GRUB_DEFAULT")
+        matches.append((path, data, updated))
+if not matches:
+    sys.exit("未找到与当前菜单匹配的 GRUB_DEFAULT 配置行")
+path, data, updated = matches[0]
+(work / "grub-default.before").write_bytes(data)
+(work / "grub-default.after").write_bytes(updated)
+print(path)
+PY
+}
+
+# 在 /boot/grub 内生成并检查候选菜单，最后才原子替换正在使用的 grub.cfg。
+install_grub_menu() (
+    # EXIT 在部分 Bash 版本中晚于函数局部变量销毁。事务状态属于此子 shell。
+    defaults_path=$1 target=$2 old_default=$3 menu='' edit='' changed=no publishing=no
+    saved=$(mktemp -d "$grub_backups/debian-security-grub.XXXXXX")
+    info "GRUB 备份  $saved"
+    cp -p -- "$grub_cfg" "$saved/grub.cfg" || exit 1
+
+    # shellcheck disable=SC2329 # EXIT trap
+    finish_grub_edit() {
+        local rc=$?
+        trap - EXIT
+        if [[ $changed == yes && $rc != 0 && ! -e $edit ]] && [[ $publishing != yes || -e $menu ]]; then
+            if [[ ! -L $defaults_path && -f $defaults_path ]] && cmp -s "$defaults_path" "$work/grub-default.after"; then
+                if cp -p -- "$saved/defaults" "$edit" && mv -fT -- "$edit" "$defaults_path"; then
+                    warn "候选菜单验证未完成，已恢复 $defaults_path"
+                else
+                    warn "配置恢复失败，请核对 $saved/defaults"
+                fi
+            else
+                warn "配置在处理期间已变化，已保留当前内容；备份位于 $saved"
+            fi
+        fi
+        [[ -z $edit ]] || rm -f -- "$edit"
+        [[ -z $menu ]] || rm -f -- "$menu" "$menu.new"
+        exit "$rc"
+    }
+    trap finish_grub_edit EXIT
+    trap 'exit 1' HUP INT TERM
+    if [[ -n $defaults_path ]]; then
+        [[ -f $defaults_path && ! -L $defaults_path ]] || die "配置路径已变化：$defaults_path"
+        cp -p -- "$defaults_path" "$saved/defaults" || exit 1
+        printf '%s\n' "$defaults_path" > "$saved/defaults.path"
+        edit=$(mktemp "${defaults_path%/*}/.debian-grub.XXXXXX")
+        cp -p -- "$saved/defaults" "$edit" && cat "$work/grub-default.after" > "$edit" || exit 1
+        if ! cmp -s "$defaults_path" "$work/grub-default.before" ||
+           ! cmp -s "$saved/defaults" "$work/grub-default.before"; then
+            die "GRUB 默认配置已变化，请重新运行"
+        fi
+        changed=yes
+        mv -fT -- "$edit" "$defaults_path" || exit 1
+    fi
+    menu=$(mktemp "${grub_cfg%/*}/.debian-grub-menu.XXXXXX")
+    cp -p -- "$saved/grub.cfg" "$menu" || exit 1
+    run_logged grub-mkconfig -o "$menu" || exit 1
+    grub-script-check "$menu" || die "生成的 GRUB 菜单语法检查失败"
+    if [[ $(grub_menu_default "$menu") != 0 ]] || ! grub_first_boots_kernel "$menu" "$target"; then
+        die "生成的菜单未将 $target 及对应 initramfs 作为默认启动项"
+    fi
+    grub_ready "$target" || exit 1
+    if ! cmp -s "$saved/grub.cfg" "$grub_cfg" || [[ $(grub_menu_default "$grub_cfg") != "$old_default" ]]; then
+        die "当前 GRUB 菜单在处理期间已变化"
+    fi
+    if [[ -n $defaults_path ]] && { [[ -L $defaults_path ]] || ! cmp -s "$defaults_path" "$work/grub-default.after"; }; then
+        die "默认配置在生成菜单期间已变化"
+    fi
+    publishing=yes
+    mv -fT -- "$menu" "$grub_cfg" || exit 1
+)
+
+confirm_kernel_reboot() {
+    local answer=''
+    [[ -t 0 && -t 1 ]] || return 1
+    read -r -p "确认执行以上操作并立即重启？SSH 和服务将暂时中断 [y/N] " answer &&
+        [[ $answer == [yY] || $answer == [yY][eE][sS] ]]
+}
+
+offer_kernel_reboot() {
+    [[ -n $reboot_target ]] || return 0
+    local target=$reboot_target running default pinned source_file='' rebuild=no
+    running=$(uname -r)
+    stage "可选的内核重启"
+    info "主机 $(hostname)  当前 $running  目标 $target"
+    if [[ ! -t 0 || ! -t 1 ]]; then info "非交互运行，请在维护窗口处理重启"; return 0; fi
+    grub_ready "$target" || return 0
+    if ! dpkg --compare-versions "$target" ge "$running"; then
+        warn "目标内核低于正在运行的版本，请人工选择启动项"
+        return 0
+    fi
+    default=$(grub_menu_default "$grub_cfg") || { warn "GRUB 默认项不是可确认的单一设置"; return 0; }
+    pinned="Advanced options for Debian GNU/Linux>Debian GNU/Linux, with Linux $running"
+    if [[ $default == "$pinned" && $target != "$running" ]]; then
+        source_file=$(plan_grub_pin_edit "$pinned") || { warn "无法安全定位旧内核配置"; return 0; }
+        info "将备份并修改 $source_file"
+        info "将固定的 $running 改为 GRUB_DEFAULT=0，重新生成并检查菜单"
+        rebuild=yes
+    elif [[ $default == 0 ]]; then
+        if grub_first_boots_kernel "$grub_cfg" "$target"; then
+            info "默认项已指向目标内核和 initramfs，可直接重启"
+        else
+            rebuild=yes
+            info "将备份并重新生成 GRUB 菜单，核对第一项后重启"
+        fi
+    else
+        warn "GRUB 使用其他指定启动项，请人工核对默认配置"
+        return 0
+    fi
+    if ! confirm_kernel_reboot; then info "已跳过，稍后可重新运行维护命令"; return 0; fi
+    if [[ $rebuild == yes ]]; then
+        grub_ready "$target" || die "确认后引导检查未通过，已停止重启"
+        [[ $(grub_menu_default "$grub_cfg") == "$default" ]] || die "默认项已变化，请重新运行"
+        install_grub_menu "$source_file" "$target" "$default"
+        ok "GRUB 菜单已更新并通过检查，默认目标为 $target"
+    fi
+    grub_ready "$target" || die "重启前引导检查未通过"
+    if [[ $(grub_menu_default "$grub_cfg") != 0 ]] || ! grub_first_boots_kernel "$grub_cfg" "$target"; then
+        die "当前菜单未指向已确认的内核，已停止重启"
+    fi
+    info "正在请求重启；重新登录后用 uname -r 核对 $target"
+    run_logged systemctl reboot
 }
 
 main() {
@@ -872,6 +1079,7 @@ EOF
     fi
     system_snapshot >> "$log"
     if ((warnings)); then warn "维护完成，请处理上方待办"; else ok "维护完成"; fi
+    offer_kernel_reboot
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; fi
