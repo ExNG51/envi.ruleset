@@ -14,12 +14,13 @@ Debian 12 Bookworm 安全维护（systemd）
 手动更新包括主库、安全库及已配置的 bookworm-updates，允许新增依赖。
 每日自动更新使用 Bookworm 主库与安全库。检测到内核待重启时，可在终端确认处理 GRUB 并立即重启，默认跳过。
 手动刷新限于所选 Debian 源；系统定时器按主机配置刷新索引。
-需要 python3-apt；Debian 云镜像通常已安装。
+正式维护会按需安装或重装 Debian 的 python3-apt；只读预演仅报告缺失依赖。
 退出码 0 完成（可能有待办），1 失败或缺少必要数据，2 参数错误。
 EOF
 }
 
 log=''
+system_python=/usr/bin/python3
 reboot_target=''
 grub_cfg=/boot/grub/grub.cfg
 grub_defaults=/etc/default/grub
@@ -48,7 +49,11 @@ stage() { phase=$1; message '>>>' 34 "$phase"; }
 # 通过 APT 的原生目标定位生效条目。保留源选项，只收窄二进制仓库及发行代号。
 apt_data() {
     local rc=0 fd=1 output="$2/apt-diagnostic"
-    apt_python "$@" 2>&1 | redact_urls > "$output" || rc=$?
+    if [[ $1 == sources ]]; then
+        write_apt_sources "$2" 2>&1 | redact_urls > "$output" || rc=$?
+    else
+        apt_python "$@" 2>&1 | redact_urls > "$output" || rc=$?
+    fi
     if ((rc)); then fd=2; fi
     if [[ -n $log ]]; then
         tee -a "$log" < "$output"
@@ -59,33 +64,165 @@ apt_data() {
     return "$rc"
 }
 
+# perl-base 是 Debian 基础系统的一部分；生成同一份来源范围后才能安装 Python 依赖。
+write_apt_sources() {
+    local dir=$1
+    # shellcheck disable=SC2016 # APT 模板使用字面量占位符
+    apt-get --no-release-info -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= \
+        indextargets --format '$(SOURCESENTRY)' 'Created-By: Packages' | sort -u > "$dir/entries" || return 1
+    PERL5OPT='' PERL5LIB='' PERLLIB='' /usr/bin/perl - "$dir" <<'PERL'
+use strict;
+use warnings;
+my ($dir) = @ARGV;
+my $archive_key = '/usr/share/keyrings/debian-archive-keyring.gpg';
+my (%sites, %extra, %count);
+for my $type (qw(list sources)) {
+    open my $empty, '>', "$dir/sources/debian.$type" or die "$!";
+    close $empty or die "$!";
+}
+open my $metadata, '>', "$dir/source-options" or die "$!";
+open my $origins, '>', "$dir/origins" or die "$!";
+
+sub project {
+    my ($type, $uri, $suites, $options, $where, $components) = @_;
+    my ($authority) = $uri =~ m{^[A-Za-z][A-Za-z0-9+.-]*://([^/?#]*)};
+    my $host = lc($authority // '');
+    $host =~ s/^.*\@//;
+    $host =~ s/:([0-9]+)$// unless $host =~ /\]$/;
+    $host =~ s/^\[(.*)\]$/$1/;
+    my $official = $host =~ /(?:^|\.)debian\.org$/;
+    my @keys = grep {length} split /[\s,]+/, $options->{'signed-by'} // '';
+    my @paths = grep {m{^/}} @keys;
+    if ((!$official && !@paths) || grep(!m{^/usr/share/keyrings/debian-archive-[\w-]+\.gpg$}, @paths)
+        || grep(/-----BEGIN/, @keys)) {
+        die "$where Debian 来源使用独立密钥，请核对 Signed-By\n" if $official;
+        $extra{$host} = 1;
+        print "[i] 排除额外仓库  $where\n";
+        return;
+    }
+    die "$where 站点无法用于精确匹配规则\n" unless $host =~ /^[a-zA-Z0-9_.:-]*$/;
+    my @selected;
+    for my $suite (split ' ', $suites) {
+        if ($suite =~ /^bookworm(?:-security|-updates)?$/) {
+            push @selected, $suite;
+            $sites{$suite}{$host} = 1;
+        } elsif ($suite eq 'bookworm-backports' || (!$official && $suite =~ /-backports$/)) {
+            print "[i] 排除 Backports  $where ($suite)\n";
+        } else {
+            die "$where 来源发行名 $suite 超出 Bookworm 范围\n";
+        }
+    }
+    return unless @selected;
+    for my $key (qw(trusted allow-insecure allow-weak allow-downgrade-to-insecure check-valid-until check-date)) {
+        next unless exists $options->{$key};
+        my $safe = $key =~ /^check-/ ? qr/^(?:yes|1|true)$/i : qr/^(?:no|0|false)$/i;
+        die "$where 禁用了 APT 安全检查 ($key)\n" unless $options->{$key} =~ $safe;
+    }
+    unshift @keys, $archive_key unless @paths;
+    my %fields = %$options;
+    $fields{'signed-by'} = join($type eq 'list' ? ',' : ' ', @keys);
+    open my $out, '>>', "$dir/sources/debian.$type" or die "$!";
+    if ($type eq 'list') {
+        my $opts = join(' ', map {"$_=$fields{$_}"} sort keys %fields);
+        print $out "deb [$opts] $uri @selected$components\n";
+    } else {
+        @fields{qw(types uris suites)} = ('deb', $uri, join(' ', @selected));
+        for my $key (sort keys %fields) { print $out "$key: $fields{$key}\n"; }
+        print $out "\n";
+    }
+    close $out or die "$!";
+    # 每条记录采用固定数量的 NUL 分隔字段，保留空选项与路径中的空格。
+    my $entry = "debian.$type:" . ++$count{$type};
+    print $metadata join("\0", $entry, $where,
+        map {$fields{$_} // ''} qw(signed-by date-max-future valid-until-min valid-until-max)), "\0";
+}
+
+open my $entries, '<', "$dir/entries" or die "$!";
+while (my $entry = <$entries>) {
+    chomp $entry;
+    my ($path, $number) = $entry =~ /^(.*):([1-9][0-9]*)$/ or die "无法定位 APT 来源条目\n";
+    open my $source, '<', $path or die "无法读取 $path: $!\n";
+    my $raw = do {local $/; <$source>};
+    die "$entry 含有无效的空字符\n" if index($raw, "\0") >= 0;
+    $raw =~ s/\r\n/\n/g;
+    if ($path =~ /\.sources$/) {
+        $raw =~ s/^#[^\n]*(?:\n|$)//mg;
+        $raw =~ s/^\n+//;
+        my @sections = split /\n{2,}/, $raw;
+        my (%fields, $key);
+        for my $line (split /\n/, $sections[$number-1] // '') {
+            if ($line =~ /^([^\s:]+):[ \t]*(.*)$/) {
+                $key = lc $1;
+                die "$entry 重复字段 $key\n" if exists $fields{$key};
+                $fields{$key} = $2;
+            } elsif (defined $key && $line =~ /^[ \t]/) {
+                $fields{$key} .= "\n$line";
+            } else { die "$entry 无法保留 deb822 条目\n"; }
+        }
+        for (values %fields) { s/[ \t\r\n]+$//; }
+        die "$entry 无法定位生效的二进制来源\n" unless ($fields{types} // '') =~ /(?:^|\s)deb(?:\s|$)/
+            && ($fields{enabled} // 'yes') !~ /^(?:no|false|off|0)$/i && $fields{uris} && $fields{suites};
+        my $i = 0;
+        for my $uri (split ' ', $fields{uris}) {
+            project('sources', $uri, $fields{suites}, \%fields, "$entry URI#" . ++$i, '');
+        }
+    } else {
+        my @lines = split /\n/, $raw;
+        my $line = $lines[$number-1] // '';
+        $line =~ s/\s*(?:\#.*)?$//;
+        my ($opts, $uri, $suite, $components) = $line =~ /^\s*deb\s+(?:\[([^\]]*)\]\s+)?(\S+)\s+(\S+)(.*)$/
+            or die "$entry 无法保留原始 APT 选项\n";
+        my %fields;
+        for my $pair (split ' ', $opts // '') {
+            my ($key, $value) = split /=/, $pair, 2;
+            die "$entry 无法保留 APT 选项\n" unless defined $value;
+            $key = lc $key;
+            die "$entry 重复的 APT 选项 $key\n" if exists $fields{$key};
+            $fields{$key} = $value;
+        }
+        project('list', $uri, $suite, \%fields, $entry, $components);
+    }
+}
+die "缺少固定代号的 Bookworm 主库或安全库；自建镜像请指定 Debian 归档 Signed-By\n"
+    unless $sites{bookworm} && $sites{'bookworm-security'};
+for my $pattern (
+    ['bookworm', 'bookworm', 'Debian'],
+    ['bookworm-security', 'bookworm', 'Debian-Security'],
+    ['bookworm-security', 'bookworm-security', 'Debian-Security'],
+) {
+    my ($repo, $suite, $label) = @$pattern;
+    for my $site (sort keys %{$sites{$repo}}) {
+        die "额外源与 Debian 自动更新源共用相同站点\n" if $extra{$site};
+        print $origins "origin=Debian,codename=$suite,label=$label,site=$site\n";
+    }
+}
+close $metadata or die "$!";
+close $origins or die "$!";
+PERL
+}
+
 apt_python() {
-    /usr/bin/python3 -I - "$@" <<'PY'
+    "$system_python" -I - "$@" <<'PY'
 from collections import Counter
 import tempfile
 import time
 import hashlib
-import json
 import re
 import subprocess
 import sys
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import apt_pkg
 
 apt_pkg.init()
 config = apt_pkg.config
 work = Path(sys.argv[2])
-archive_key = "/usr/share/keyrings/debian-archive-keyring.gpg"
 allowed = {"bookworm", "bookworm-security", "bookworm-updates"}
 base_origins = [
     "origin=Debian,codename=bookworm,label=Debian",
     "origin=Debian,codename=bookworm,label=Debian-Security",
     "origin=Debian,codename=bookworm-security,label=Debian-Security",
 ]
-debian_sites = {suite: set() for suite in allowed}
-extra_sites = set()
 
 def fail(message):
     sys.exit(message)
@@ -94,101 +231,6 @@ def apt_targets(options, fields, *filters):
     fmt = "\t".join("$(" + name + ")" for name in fields)
     result = subprocess.check_output(["apt-get", *options, "indextargets", "--format", fmt, *filters], text=True)
     return [line.split("\t") for line in result.splitlines()]
-
-def select(uri, suites, signing, location):
-    host = urlsplit(uri).hostname or ""
-    debian_host = host == "debian.org" or host.endswith(".debian.org")
-    keys = signing.replace(",", " ").split()
-    standard_keys = all(re.fullmatch(r"/usr/share/keyrings/debian-archive-[\w-]+\.gpg", k)
-                        for k in keys if k.startswith("/"))
-    has_archive_key = any(k.startswith("/") for k in keys) and standard_keys
-    if (not debian_host and not has_archive_key) or not standard_keys or "-----BEGIN" in signing:
-        if debian_host:
-            fail(f"{location} Debian 来源使用独立密钥，请核对 Signed-By")
-        extra_sites.add(host)
-        print(f"[i] 排除未配置 Debian 归档密钥的额外仓库  {location}")
-        return []
-    selected = []
-    for suite in suites:
-        if suite in allowed:
-            if not re.fullmatch(r"[a-zA-Z0-9_.:-]*", host):
-                fail(f"{location} 站点无法用于精确匹配规则")
-            debian_sites[suite].add(host)
-            selected.append(suite)
-        elif suite == "bookworm-backports" or (suite.endswith("-backports") and not debian_host):
-            print(f"[i] 排除 Backports  {location} ({suite})")
-        elif debian_host or keys or suite in {"stable", "oldstable", "testing", "unstable", "sid", "trixie", "bullseye"}:
-            fail(f"{location} 来源发行名 {suite} 超出 Bookworm 范围")
-        else:
-            print(f"[i] 排除额外仓库  {location}")
-    return selected
-
-def check_options(options, location):
-    for key, value in options.items():
-        if ((key in {"trusted","allow-insecure","allow-weak","allow-downgrade-to-insecure"} and value.lower() not in {"no","0","false"})
-            or (key in {"check-valid-until","check-date"} and value.lower() not in {"yes","1","true"})):
-            fail(f"{location} 禁用了 APT 安全检查 ({key})")
-
-def validation_options(options, location):
-    saved = {key: options[key] for key in ("signed-by", "date-max-future", "valid-until-min", "valid-until-max")
-             if key in options}
-    saved["location"] = location
-    return saved
-
-def write_sources():
-    targets = apt_targets(["--no-release-info", "-o", "Dir::Cache::pkgcache=",
-                           "-o", "Dir::Cache::srcpkgcache="], ["SOURCESENTRY", "RELEASE"], "Created-By: Packages")
-    selected = set()
-    output = {"list": [], "sources": []}
-    source_options = {}
-    for entry in sorted({row[0] for row in targets}):
-        path, number = entry.rsplit(":", 1)
-        raw = Path(path).read_text()
-        idx = int(number) - 1
-        if path.endswith(".sources"):
-            clean = "\n".join(line for line in raw.splitlines() if not line.startswith("#"))
-            sections = re.split(r"\n{2,}", clean.strip("\n"))
-            section = apt_pkg.TagSection(sections[idx] + "\n")
-            options = {k.lower(): section[k] for k in section.keys()}
-            for uri_number, uri in enumerate(options["uris"].split(), 1):
-                suites = select(uri, options["suites"].split(), options.get("signed-by", ""), entry)
-                if not suites:
-                    continue
-                check_options(options, entry)
-                stanza = dict(options, types="deb", uris=uri, suites=" ".join(suites))
-                signing = stanza.get("signed-by", "").strip()
-                if not any(k.startswith("/") for k in signing.split()):
-                    stanza["signed-by"] = (archive_key + " " + signing).strip()
-                output["sources"].append("\n".join(f"{k}: {v}" for k, v in stanza.items()) + "\n")
-                source_options[f"debian.sources:{len(output['sources'])}"] = validation_options(stanza, f"{entry} URI#{uri_number}")
-                selected.update(suites)
-        else:
-            line = raw.splitlines()[idx].split("#", 1)[0].strip()
-            match = re.fullmatch(r"deb\s+(?:\[([^\]]*)\]\s+)?(\S+)\s+(\S+)(.*)", line)
-            if not match:
-                fail(f"{entry} 无法保留原始 APT 选项")
-            opt, uri, suite, components = match.groups()
-            opts = dict(pair.split("=", 1) for pair in (opt or "").split())
-            signing = opts.get("signed-by", "")
-            if not select(uri, [suite], signing, entry):
-                continue
-            check_options(opts, entry)
-            if not any(k.startswith("/") for k in signing.split(",")):
-                opts["signed-by"] = (archive_key + "," + signing).rstrip(",")
-            rendered = " ".join(f"{k}={v}" for k, v in opts.items())
-            output["list"].append(f"deb [{rendered}] {uri} {suite}{components}")
-            source_options[f"debian.list:{len(output['list'])}"] = validation_options(opts, entry)
-            selected.add(suite)
-    if not {"bookworm", "bookworm-security"} <= selected:
-        fail("缺少固定代号的 Bookworm 主库或安全库；自建镜像请指定 Debian 归档 Signed-By")
-    if extra_sites & (debian_sites["bookworm"] | debian_sites["bookworm-security"]):
-        fail("额外源与 Debian 自动更新源共用相同站点，无法安全限定每日候选范围")
-    patterns = [origin + ",site=" + site for origin in base_origins
-                for site in sorted(debian_sites["bookworm-security" if "label=Debian-Security" in origin else "bookworm"])]
-    (work / "origins").write_text("\n".join(patterns) + "\n")
-    (work / "source-options.json").write_text(json.dumps(source_options))
-    for suffix, entries in output.items():
-        (work / "sources" / ("debian." + suffix)).write_text("\n".join(entries) + "\n")
 
 def check_release_dates(section, options, suite):
     def seconds(option, setting, default=0):
@@ -266,7 +308,15 @@ def validate_indexes():
     preview = sys.argv[3] == "preview"
     hint = "请执行正常维护以刷新" if preview else "刷新后仍缺失，请检查仓库与本机索引"
     options = ["-c", str(work / ("sim.conf" if preview else "scope.conf"))]
-    source_options = json.loads((work / "source-options.json").read_text())
+    columns = ("location", "signed-by", "date-max-future", "valid-until-min", "valid-until-max")
+    fields = (work / "source-options").read_bytes().decode().split("\0")
+    if fields.pop() != "" or len(fields) % (len(columns) + 1):
+        fail("临时来源元数据不完整")
+    source_options = {}
+    width = len(columns) + 1
+    for i in range(0, len(fields), width):
+        values = fields[i+1:i+width]
+        source_options[fields[i]] = {key: value for key, value in zip(columns, values) if value}
     fields = ["URI", "CODENAME", "ORIGIN", "LABEL", "TRUSTED", "FILENAME"]
     available = {uri: (codename, origin, label, trusted, Path(filename))
                  for uri, codename, origin, label, trusted, filename in apt_targets(options, fields, "Created-By: Packages")}
@@ -412,9 +462,7 @@ def check_policy():
         fail("待设置或存在覆盖的配置项  " + ", ".join(errors))
 
 action = sys.argv[1]
-if action == "sources":
-    write_sources()
-elif action == "indexes":
+if action == "indexes":
     validate_indexes()
 elif action == "daily-origins":
     check_daily_origins()
@@ -487,6 +535,7 @@ exit_report() {
         if [[ $timers_touched == yes ]]; then timer_state || :; fi
     fi
     [[ -z $staged ]] || rm -f -- "$staged"
+    [[ -z ${bootstrap_dir:-} ]] || rm -rf -- "$bootstrap_dir"
     [[ -z $work ]] || rm -rf -- "$work"
     [[ -z $log ]] || info "详细日志  $log"
     if ((rc)); then exit 1; fi
@@ -509,11 +558,80 @@ run_logged() {
     fi
 }
 
+snapshot_packages() {
+    dpkg-query -W -f='${binary:Package}\t${db:Status-Status}\t${Version}\n' > "$work/before"
+}
+
 package_changes() {
     dpkg-query -W -f='${binary:Package}\t${db:Status-Status}\t${Version}\n' > "$work/after" || return 1
     awk -F '\t' 'NR==FNR {if ($2=="installed") old[$1]=$3; next}
         $2=="installed" {if (!($1 in old)) added++; else if ($3!=old[$1]) upgraded++}
         END {printf "[i] 已观察到的软件包变更  升级 %d，新增 %d\n", upgraded, added}' "$work/before" "$work/after"
+}
+
+probe_python_apt() {
+    "$system_python" -I -c 'import apt_pkg'
+}
+
+ensure_python_apt() {
+    local preview=$1 status
+    if probe_python_apt 2>"$work/python-import-error"; then return 0; fi
+    status=$(dpkg-query -W -f='${db:Status-Status} ${Version}' python3-apt 2>/dev/null || :)
+    info "系统 Python 无法导入 apt_pkg；python3-apt 状态：${status:-未安装}"
+    sed -n '$p' "$work/python-import-error" | redact_urls >&2
+    [[ -z $log ]] || redact_urls < "$work/python-import-error" >> "$log"
+    [[ $preview == no ]] || die "只读预演未安装依赖。请去掉 --dry-run 执行正式维护以修复"
+    repair_python_apt
+}
+
+repair_python_apt() {
+    stage "修复系统 Python 的 APT 绑定"
+    local version arch indexes audit
+    local -a packages=(python3-apt)
+    if [[ -x $system_python ]]; then
+        version=$("$system_python" -I -c 'import sys; print("%d.%d" % sys.version_info[:2])') ||
+            die "系统解释器无法启动，请检查 /usr/bin/python3 和 python3.11-minimal"
+        [[ $version == 3.11 ]] || die "Bookworm 需要系统 Python 3.11，当前为 $version；请用 readlink -f /usr/bin/python3 核对系统解释器"
+    else
+        packages+=(python3-minimal python3.11-minimal)
+    fi
+    audit=$(dpkg --audit)
+    [[ -z $audit ]] || die "dpkg 状态异常，请处理后重跑：$audit"
+    arch=$(dpkg --print-architecture)
+    # 冷启动使用独立索引，避免在 Python 尚不可用时信任旧的本地缓存。
+    bootstrap_dir=$(mktemp -d /tmp/debian-security-apt.XXXXXX)
+    chmod 711 "$bootstrap_dir"
+    install -d -m 755 "$bootstrap_dir/lists" "$bootstrap_dir/archives"
+    local -a scope=(-o "Dir::State::lists=$bootstrap_dir/lists" -o "Dir::Cache::archives=$bootstrap_dir/archives")
+    # 私有索引刷新不会更新系统索引，主机的缓存更新钩子留给随后的正式刷新。
+    cat "$work/scope.conf" > "$work/bootstrap-update.conf"
+    cat >> "$work/bootstrap-update.conf" <<'EOF'
+#clear APT::Update::Pre-Invoke;
+#clear APT::Update::Post-Invoke;
+#clear APT::Update::Post-Invoke-Success;
+EOF
+    run_logged apt-get -c "$work/bootstrap-update.conf" "${scope[@]}" --error-on=any update
+    # shellcheck disable=SC2016 # APT 模板使用字面量占位符
+    indexes=$(apt-get "${apt_opts[@]}" "${scope[@]}" indextargets \
+        --format '$(RELEASE)|$(CODENAME)|$(ORIGIN)|$(LABEL)|$(TRUSTED)|$(ARCHITECTURE)|$(COMPONENT)' 'Created-By: Packages')
+    if ! awk -F '|' -v native="$arch" '
+        $1 !~ /^(bookworm|bookworm-security|bookworm-updates)$/ || $1!=$2 || $3!="Debian" ||
+        $4!=($1=="bookworm-security"?"Debian-Security":"Debian") || $5!="yes" { bad=1 }
+        $6==native && $7=="main" {main[$1]=1}
+        END { exit (bad || !main["bookworm"] || !main["bookworm-security"]) }
+    ' <<< "$indexes"; then die "依赖修复所需的 Bookworm 主库或安全库索引未通过来源核验"; fi
+    run_logged apt-get "${apt_opts[@]}" "${scope[@]}" check
+    snapshot_packages
+    transaction='已请求安装或重装系统 Python 依赖'
+    run_logged apt-get "${apply_opts[@]}" "${scope[@]}" --no-install-recommends --reinstall install "${packages[@]}"
+    transaction='APT 依赖修复命令已完成'
+    if ! probe_python_apt 2>"$work/python-import-error"; then
+        redact_urls < "$work/python-import-error" | tee -a "$log" >&2
+        die "安装后 apt_pkg 仍无法加载，请检查 /usr/bin/python3 的指向，并运行 dpkg -V python3-apt python3-minimal"
+    fi
+    rm -rf -- "$bootstrap_dir"
+    bootstrap_dir=''
+    ok "已验证 /usr/bin/python3 可以加载 apt_pkg，继续维护"
 }
 
 health() {
@@ -638,7 +756,7 @@ configure_updates() {
     # 使用每日任务的实际来源与索引验证策略，关闭该次验证的 dpkg 自动修复。
     # APT_CONFIG 先于系统片段读取。将最终覆盖放在主配置末尾，确保模拟不运行安装钩子。
     local original_main
-    original_main=$(/usr/bin/python3 -I -c 'import apt_pkg; apt_pkg.init(); print(apt_pkg.config.find_file("Dir::Etc::main"))')
+    original_main=$("$system_python" -I -c 'import apt_pkg; apt_pkg.init(); print(apt_pkg.config.find_file("Dir::Etc::main"))')
     : > "$work/verify-main"
     if [[ -f $original_main ]]; then
         cat -- "$original_main" >> "$work/verify-main"
@@ -794,7 +912,7 @@ grub_ready() {
 
 # 定位唯一的旧内核赋值，只替换值。备份用原始字节，保留其他行及行尾注释。
 plan_grub_pin_edit() {
-    /usr/bin/python3 -I - "$grub_defaults" "$1" "$work" <<'PY'
+    "$system_python" -I - "$grub_defaults" "$1" "$work" <<'PY'
 import re
 import sys
 from pathlib import Path
@@ -948,8 +1066,7 @@ main() {
     [[ ${ID:-} == debian && ${VERSION_CODENAME:-} == bookworm && ${VERSION_ID:-} == 12 ]] || die "需要 Debian 12 Bookworm"
     (( EUID == 0 )) || die "请使用 sudo bash 执行以读取完整 APT 配置"
     [[ -d /run/systemd/system ]] || die "需要正在运行的 systemd"
-    /usr/bin/python3 -I -c 'import apt_pkg' 2>/dev/null || die "需要系统软件包 python3-apt"
-    phase=预检 transaction=未开始 work='' log='' staged='' backup='' pending_policy=no timers_touched=no
+    phase=预检 transaction=未开始 bootstrap_dir='' work='' log='' staged='' backup='' pending_policy=no timers_touched=no
     policy=/etc/apt/apt.conf.d/99local-security-upgrades
     trap exit_report EXIT
     trap 'exit 1' INT TERM HUP
@@ -964,11 +1081,9 @@ main() {
     stage "Debian 12 安全维护"
     apt_data sources "$work"
     local lists
-    lists=$(/usr/bin/python3 -I -c 'import apt_pkg; apt_pkg.init(); print(apt_pkg.config.find_dir("Dir::State::lists").rstrip("/"))')
     cat > "$work/scope.conf" <<EOF
 Dir::Etc::sourcelist "/dev/null";
 Dir::Etc::sourceparts "$work/sources";
-Dir::State::lists "$lists";
 Dir::Cache::pkgcache "";
 Dir::Cache::srcpkgcache "";
 APT::Get::List-Cleanup "false";
@@ -977,6 +1092,10 @@ APT::Ignore-Hold "false";
 APT::Get::allow-change-held-packages "false";
 APT::Get::allow-downgrades "false";
 APT::Get::force-yes "false";
+APT::Get::AllowUnauthenticated "false";
+Acquire::AllowInsecureRepositories "false";
+Acquire::AllowWeakRepositories "false";
+Acquire::AllowDowngradeToInsecureRepositories "false";
 Acquire::Check-Date "true";
 Acquire::Check-Valid-Until "true";
 EOF
@@ -992,8 +1111,15 @@ EOF
     cat "$work/scope.conf" "$work/no-hooks.conf" > "$work/sim.conf"
     local -a sim_opts=(-c "$work/sim.conf" -s --no-remove)
     local -a tools=(debian-security-support needrestart unattended-upgrades)
-    select_policy
+    local -a apply_opts=("${apt_opts[@]}" -y --no-remove
+        -o Dpkg::Options::=--no-force-confnew -o Dpkg::Options::=--no-force-confdef
+        -o Dpkg::Options::=--no-force-confmiss -o Dpkg::Options::=--force-confold)
+    export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l APT_LISTCHANGES_FRONTEND=none UCF_FORCE_CONFFOLD=1
+    unset UCF_FORCE_CONFFNEW UCF_FORCE_CONFFMISS
     check_timer_definitions
+    ensure_python_apt "$preview"
+    lists=$("$system_python" -I -c 'import apt_pkg; apt_pkg.init(); print(apt_pkg.config.find_dir("Dir::State::lists").rstrip("/"))')
+    select_policy
     local holds report
     if [[ $preview == yes ]]; then
         stage "只读预演（本机缓存）"
@@ -1016,12 +1142,7 @@ EOF
     apt_data indexes "$work" apply
     health
     stage "升级软件包与维护工具"
-    export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l APT_LISTCHANGES_FRONTEND=none UCF_FORCE_CONFFOLD=1
-    unset UCF_FORCE_CONFFNEW UCF_FORCE_CONFFMISS
-    local -a apply_opts=("${apt_opts[@]}" -y --no-remove
-        -o Dpkg::Options::=--no-force-confnew -o Dpkg::Options::=--no-force-confdef
-        -o Dpkg::Options::=--no-force-confmiss -o Dpkg::Options::=--force-confold)
-    dpkg-query -W -f='${binary:Package}\t${db:Status-Status}\t${Version}\n' > "$work/before"
+    [[ -f $work/before ]] || snapshot_packages
     transaction='已请求升级，提交进度以 dpkg 状态为准'
     run_logged apt-get "${apply_opts[@]}" --with-new-pkgs upgrade
     transaction='系统升级已完成，已请求安装维护工具'

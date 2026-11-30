@@ -12,7 +12,6 @@ import tempfile
 import types
 import unittest
 from unittest.mock import patch
-import json
 
 SCRIPT = Path(__file__).resolve().parents[2] / "vps/debian-security-maintain.sh"
 PROGRAM = compile(SCRIPT.read_text().split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0], str(SCRIPT), "exec")
@@ -76,7 +75,10 @@ class IndexTests(unittest.TestCase):
         for suite in self.suites:
             if not (self.root / (suite + "_InRelease")).exists():
                 self.release(suite)
-        (self.root / "source-options.json").write_text(json.dumps(self.sources))
+        columns = ("location", "signed-by", "date-max-future", "valid-until-min", "valid-until-max")
+        (self.root / "source-options").write_bytes(b"".join(
+            value.encode() + b"\0" for entry, opts in self.sources.items()
+            for value in [entry, *(opts.get(key, "") for key in columns)]))
         fields_arg = "--format"
 
         def targets(command, **kwargs):

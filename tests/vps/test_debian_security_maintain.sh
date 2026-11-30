@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 可在开发机运行。安装了 Bookworm python3-apt 时额外验证真实的 APT 来源解析。
+# 可在开发机运行。在 Debian 上使用真实 APT 枚举来源，其他平台使用固定条目。
 set -Eeuo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 # shellcheck source=../../vps/debian-security-maintain.sh
@@ -72,6 +72,17 @@ Dir::Etc::sourcelist "/dev/null";
 Dir::Etc::sourceparts "$work/input";
 EOF
     export APT_CONFIG="$work/test.conf"
+    if ! command -v apt-get >/dev/null; then
+        # 仅替代本机缺少的 APT 条目枚举；来源筛选、转换与拒绝分支仍执行实际脚本。
+        # shellcheck disable=SC2329
+        apt-get() {
+            local file
+            printf '%s:1\n' "$work/input/os.sources"
+            for file in "$work/input/"*.list; do
+                awk '/^deb / {print FILENAME ":" FNR}' "$file"
+            done
+        }
+    fi
     cat > "$work/input/os.sources" <<'EOF'
 Types: deb deb-src
 URIs: https://deb.debian.org/debian
@@ -96,6 +107,19 @@ EOF
     apt_data sources "$work"
     output=$(cat "$work/sources"/debian.*)
     contains "$output" "architectures: arm64 amd64"
+    test -s "$work/source-options" || fail "缺少来源元数据"
+    /usr/bin/perl -e '
+        local $/; my @f=split /\0/, <>, -1;
+        die "invalid metadata" unless pop(@f) eq "" && @f == 12;
+        my %seen;
+        while (@f) {
+            my ($entry, $where, $sign, @times)=splice @f, 0, 6;
+            die "wrong signing constraint" unless $sign eq "/usr/share/keyrings/debian-archive-keyring.gpg";
+            $seen{$entry}=$where;
+        }
+        die "wrong source location" unless $seen{"debian.sources:1"} =~ /os[.]sources:1 URI#1$/ &&
+            $seen{"debian.list:1"} =~ /extra[.]list:2$/;
+    ' "$work/source-options"
     contains "$output" "bookworm-security"
     contains "$(cat "$work/origins")" "codename=bookworm-security,label=Debian-Security,site=deb.debian.org"
     for excluded in backports testing example.invalid global-key.invalid deb-src; do
@@ -187,11 +211,143 @@ test_rollback_respects_new_edit
 test_local_policy
 test_failure_log
 
+test_cloud_dependency_sources() (
+    work="$tmp/cloud"
+    mkdir -p "$work/sources"
+    cat > "$work/cloud.sources" <<'EOF'
+Types: deb deb-src
+URIs: mirror+file:///etc/apt/mirrors/debian.list
+Suites: bookworm bookworm-updates bookworm-backports
+Components: main
+ non-free-firmware
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+Valid-Until-Max: 3600
+
+Types: deb
+URIs: mirror+file:///etc/apt/mirrors/debian-security.list
+Suites: bookworm-security
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+EOF
+    # shellcheck disable=SC2329
+    apt-get() { printf '%s\n' "$work/cloud.sources:2" "$work/cloud.sources:1" "$work/cloud.sources:1"; }
+    apt_data sources "$work"
+    local output
+    output=$(cat "$work/sources/debian.sources")
+    contains "$output" 'mirror+file:///etc/apt/mirrors/debian.list'
+    contains "$output" $'components: main\n non-free-firmware'
+    contains "$output" 'valid-until-max: 3600'
+    [[ $output != *backports* && $output != *deb-src* ]] || fail "云镜像来源范围错误"
+    [[ $(grep -c '^types: deb$' "$work/sources/debian.sources") == 2 ]] || fail "重复投影了同一个来源"
+    # 写在生效条目里时必须被拒绝，即使来源指定了归档密钥。
+    sed '/^Signed-By:/i\
+Trusted: yes
+' "$work/cloud.sources" > "$work/unsafe"
+    mv "$work/unsafe" "$work/cloud.sources"
+    if apt_data sources "$work" > /dev/null 2>&1; then fail "接受了绕过认证的来源"; fi
+)
+test_cloud_dependency_sources
+
+test_python_dependency() (
+    local mode=$1 rc=0
+    work="$tmp/python-$mode"
+    mkdir -p "$work"
+    system_python="$work/python3"
+    log="$work/run.log"
+    bootstrap_dir=''
+    transaction=未开始
+    apt_opts=(-c "$work/scope.conf")
+    apply_opts=("${apt_opts[@]}" -y --no-remove)
+    printf 'Dir::Etc::sourceparts "%s/sources";\n' "$work" > "$work/scope.conf"
+    cat > "$work/interpreter" <<'EOF'
+#!/bin/sh
+case "$3" in
+    'import apt_pkg')
+        test -f "$0.ready" && exit 0
+        echo "ImportError: fixture apt_pkg unavailable" >&2
+        exit 1 ;;
+    *) cat "$0.version" ;;
+esac
+EOF
+    chmod +x "$work/interpreter"
+    echo 3.11 > "$system_python.version"
+    if [[ $mode != no-python ]]; then cp "$work/interpreter" "$system_python"; fi
+    if [[ $mode == healthy ]]; then touch "$system_python.ready"; fi
+    if [[ $mode == wrong-python ]]; then echo 3.12 > "$system_python.version"; fi
+    mktemp() { command mktemp -d "$work/private.XXXXXX"; }
+    dpkg() {
+        case $1 in
+            --audit) if [[ $mode == broken-dpkg ]]; then echo "unconfigured package"; fi ;;
+            --print-architecture) echo amd64 ;;
+            *) fail "unexpected dpkg command" ;;
+        esac
+    }
+    dpkg-query() {
+        case $* in
+            *'binary:Package'*) printf 'fixture\tinstalled\t1\n' ;;
+            *) if [[ $mode == damaged || $mode == persist ]]; then echo "installed 2.6.0"; else return 1; fi ;;
+        esac
+    }
+    # 替代系统包管理器，仅记录事务并模拟结果，绝不修改测试机的软件包。
+    apt-get() {
+        printf '%s\n' "$*" >> "$work/calls"
+        case " $* " in
+            *' update '*)
+                grep -Fq '#clear APT::Update::Post-Invoke-Success;' "$work/bootstrap-update.conf" || return 1
+                [[ $mode != bad-update ]] ;;
+            *' indextargets '*)
+                echo 'bookworm|bookworm|Debian|Debian|yes|amd64|main'
+                if [[ $mode == bad-origin ]]; then
+                    echo 'bookworm-security|bookworm-security|Vendor|Debian-Security|yes|amd64|main'
+                else
+                    echo 'bookworm-security|bookworm-security|Debian|Debian-Security|yes|amd64|main'
+                fi ;;
+            *' check '*) return 0 ;;
+            *' install '*)
+                [[ $mode != bad-install ]] || return 100
+                if [[ $mode == no-python ]]; then cp "$work/interpreter" "$system_python"; fi
+                if [[ $mode != persist ]]; then touch "$system_python.ready"; fi ;;
+            *) fail "unexpected apt-get command" ;;
+        esac
+    }
+    run_logged() { "$@" >> "$log" 2>&1 || die "命令 $1 失败"; }
+    local preview=no
+    if [[ $mode == preview ]]; then preview=yes; log=''; fi
+    (ensure_python_apt "$preview") > "$work/result" 2>&1 || rc=$?
+    case $mode in
+        healthy)
+            [[ $rc == 0 && ! -e $work/calls ]] || fail "健康环境重复修复" ;;
+        preview|wrong-python|broken-dpkg)
+            [[ $rc == 1 && ! -e $work/calls ]] || fail "预演或异常系统被写入"
+            if [[ $mode == preview ]]; then
+                contains "$(cat "$work/result")" "去掉 --dry-run"
+                [[ ! -e $work/run.log ]] || fail "预演写入了维护日志"
+            fi ;;
+        bad-origin|bad-update)
+            [[ $rc == 1 ]] || fail "未阻止来源错误"
+            if grep -q ' install ' "$work/calls"; then fail "来源未验证便安装"; fi ;;
+        bad-install|persist)
+            [[ $rc == 1 ]] || fail "依赖未修复却继续维护"
+            if [[ $mode == persist ]]; then contains "$(cat "$work/result")" "仍无法加载"; fi ;;
+        *)
+            [[ $rc == 0 && -s $work/before ]] || fail "修复或首次事务快照失败"
+            probe_python_apt || fail "修复后仍不可导入"
+            local call
+            call=$(grep ' install ' "$work/calls")
+            contains "$call" "-c $work/scope.conf -y --no-remove"
+            contains "$call" "Dir::State::lists=$work/private."
+            contains "$call" "--reinstall install python3-apt"
+            if [[ $mode == no-python ]]; then contains "$call" "python3-minimal python3.11-minimal"; fi
+            [[ $(grep -c ' install ' "$work/calls") == 1 ]] || fail "重复安装"
+            if [[ $mode == damaged ]]; then contains "$(cat "$work/result")" "installed 2.6.0"; fi
+            ;;
+    esac
+)
+for mode in healthy missing damaged no-python preview wrong-python broken-dpkg bad-origin bad-update bad-install persist; do
+    test_python_dependency "$mode"
+done
+
 test_cloud_kernel
 test_timer_state
-if [[ -x /usr/bin/python3 ]] && /usr/bin/python3 -I -c 'import apt_pkg' 2>/dev/null; then
-    test_sources
-else
-    echo "SKIP: 本机无 python3-apt，跳过来源解析测试"
-fi
+test_sources
 echo "PASS"
