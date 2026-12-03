@@ -1,0 +1,20 @@
+# > Douyin Core Business Domains
+DOMAIN-SUFFIX,douyin.com
+DOMAIN-SUFFIX,iesdouyin.com
+DOMAIN-SUFFIX,amemv.com
+DOMAIN-SUFFIX,douyincdn.com
+DOMAIN-SUFFIX,douyinpic.com
+DOMAIN-SUFFIX,douyinstatic.com
+DOMAIN-SUFFIX,douyinvod.com
+DOMAIN-SUFFIX,idouyinvod.com
+DOMAIN-SUFFIX,douyinliving.com
+
+# > Douyin Exact Subdomains (Shared Suffixes)
+# Omit snssdk.com and byteimg.com suffix rules to avoid matching TikTok and overseas livestream traffic.
+DOMAIN,aweme.snssdk.com
+DOMAIN,log.snssdk.com
+DOMAIN,mcs.snssdk.com
+DOMAIN,p-pc-weboff.byteimg.com
+DOMAIN,p3-pc-weboff.byteimg.com
+DOMAIN,p3-aweme-im-img.byteimg.com
+DOMAIN,p26-detailpage.byteimg.com
