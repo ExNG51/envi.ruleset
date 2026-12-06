@@ -18,7 +18,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.07-r3"
+SCRIPT_VERSION="2026.12.07-r4"
 SCRIPT_DISPLAY_NAME="macOS TCP SYN 指纹对齐管理脚本"
 
 INSTALL_LIB_DIR="${INSTALL_LIB_DIR:-/usr/local/lib/tcp-fp-macos}"
@@ -283,11 +283,11 @@ macOS TCP SYN 指纹对齐管理脚本（eBPF tc egress）
 
 命令：
   menu       打开交互式管理菜单（默认）
-  install    安装并启用 sysctl + eBPF tc egress + systemd 服务
+  install    安装并启用 sysctl + eBPF tc egress + systemd 服务（确认后按需自动补齐依赖）
   apply      重新应用 sysctl 与全出口双栈 eBPF filter
   stop       停止服务并临时卸载 eBPF filter（保留文件与配置）
   status     查看服务状态、挂载网卡与 sysctl 生效值
-  verify     执行 sysctl、tc 挂载、双栈握手与 tcpdump 实包校验（配合 --yes 可自动补齐缺失依赖）
+  verify     执行 sysctl、tc 挂载、双栈握手与 tcpdump 实包校验（配合 --yes 可自动补齐验证依赖）
   uninstall  彻底卸载并恢复备份的 sysctl 配置
 
 选项：
@@ -1067,6 +1067,91 @@ install_system_packages() {
     return "${rc}"
 }
 
+map_cmd_to_pkg() {
+    local pkg_mgr="$1" cmd="$2"
+    case "${cmd}" in
+        ip)
+            case "${pkg_mgr}" in
+                apt|apk) printf '%s\n' "iproute2" ;;
+                dnf|yum) printf '%s\n' "iproute" ;;
+                *) return 1 ;;
+            esac
+            ;;
+        tc)
+            case "${pkg_mgr}" in
+                apt) printf '%s\n' "iproute2" ;;
+                dnf) printf '%s\n' "iproute-tc" ;;
+                # yum 仅在无 dnf 时使用：CentOS 7 的 tc 在 iproute，Amazon Linux 2 拆分为 iproute-tc；
+                # 两者同时请求，yum 3 默认 skip_missing_names_on_install 会跳过不存在的包名
+                yum) printf '%s\n' "iproute iproute-tc" ;;
+                apk) printf '%s\n' "iproute2-tc" ;;
+                *) return 1 ;;
+            esac
+            ;;
+        sysctl)
+            case "${pkg_mgr}" in
+                apt|apk) printf '%s\n' "procps" ;;
+                dnf|yum) printf '%s\n' "procps-ng" ;;
+                *) return 1 ;;
+            esac
+            ;;
+        base64|od|sha256sum|timeout)
+            printf '%s\n' "coreutils"
+            ;;
+        gzip)
+            printf '%s\n' "gzip"
+            ;;
+        awk)
+            printf '%s\n' "gawk"
+            ;;
+        curl)
+            printf '%s\n' "curl"
+            ;;
+        tcpdump)
+            printf '%s\n' "tcpdump"
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+resolve_packages_for_cmds() {
+    local pkg_mgr="$1" cmd="" pkgs="" pkg="" seen=" " out=()
+    shift
+    for cmd in "$@"; do
+        [ -n "${cmd}" ] || continue
+        pkgs="$(map_cmd_to_pkg "${pkg_mgr}" "${cmd}")" || return 1
+        # 单个命令可能对应多个候选包名，逐个去重
+        for pkg in ${pkgs}; do
+            case "${seen}" in
+                *" ${pkg} "*) ;;
+                *)
+                    seen="${seen}${pkg} "
+                    out+=("${pkg}")
+                    ;;
+            esac
+        done
+    done
+    [ "${#out[@]}" -gt 0 ] && printf '%s\n' "${out[*]}"
+    return 0
+}
+
+describe_missing_core_deps() {
+    local missing=() cmd=""
+    for cmd in ip tc sysctl base64 gzip od awk; do
+        check_command_exists "${cmd}" || missing+=("${cmd}")
+    done
+    if ! check_command_exists sha256sum && ! check_command_exists shasum; then
+        missing+=("sha256sum")
+    fi
+    if [ "${#missing[@]}" -eq 0 ]; then
+        return 1
+    fi
+    printf '%s\n' "${missing[*]}"
+    return 0
+}
+
 describe_missing_capture_deps() {
     local missing=()
     check_command_exists tcpdump || missing+=("tcpdump")
@@ -1078,38 +1163,122 @@ describe_missing_capture_deps() {
     return 0
 }
 
-ensure_capture_dependencies() {
-    local from_menu="${1:-false}"
-    local missing_cmds="" pkg_mgr=""
-    local -a pkgs=()
+describe_missing_verify_deps() {
+    local missing=()
+    check_command_exists curl || missing+=("curl")
+    check_command_exists tcpdump || missing+=("tcpdump")
+    check_command_exists timeout || missing+=("timeout")
+    if [ "${#missing[@]}" -eq 0 ]; then
+        return 1
+    fi
+    printf '%s\n' "${missing[*]}"
+    return 0
+}
 
-    missing_cmds="$(describe_missing_capture_deps)" || return 0
-    check_command_exists tcpdump || pkgs+=("tcpdump")
-    check_command_exists timeout || pkgs+=("coreutils")
+ensure_install_dependencies() {
+    local missing_core="" missing_opt="" pkg_mgr=""
+    local core_pkgs_str="" all_pkgs_str="" remain_core="" remain_opt=""
+    local -a core_cmds=() opt_cmds=() core_pkgs=() all_pkgs=()
+
+    missing_core="$(describe_missing_core_deps || true)"
+    missing_opt="$(describe_missing_verify_deps || true)"
+    if [ -z "${missing_core}" ] && [ -z "${missing_opt}" ]; then
+        return 0
+    fi
+
+    pkg_mgr="$(detect_package_manager)" || {
+        if [ -n "${missing_core}" ]; then
+            ui_error "缺少核心系统依赖：${missing_core}，且未识别受支持的包管理器（apt/dnf/yum/apk）。"
+            return 1
+        fi
+        ui_warn "缺少可选验证依赖：${missing_opt}，且未识别受支持的包管理器（apt/dnf/yum/apk），将继续执行降级验证。"
+        return 0
+    }
+
+    if [ -n "${missing_core}" ]; then
+        read -r -a core_cmds <<< "${missing_core}"
+        core_pkgs_str="$(resolve_packages_for_cmds "${pkg_mgr}" "${core_cmds[@]}")" || {
+            ui_error "无法映射核心依赖包名（${missing_core}）。"
+            return 1
+        }
+        read -r -a core_pkgs <<< "${core_pkgs_str}"
+    fi
+    if [ -n "${missing_opt}" ]; then
+        read -r -a opt_cmds <<< "${missing_opt}"
+    fi
+
+    all_pkgs_str="$(resolve_packages_for_cmds "${pkg_mgr}" "${core_cmds[@]+"${core_cmds[@]}"}" "${opt_cmds[@]+"${opt_cmds[@]}"}")" || {
+        ui_error "无法映射依赖包名。"
+        return 1
+    }
+    read -r -a all_pkgs <<< "${all_pkgs_str}"
+
+    ui_section "补齐缺失系统依赖"
+    ui_info "正在通过 ${pkg_mgr} 自动安装缺失依赖（${all_pkgs[*]}）..."
+    if ! install_system_packages "${pkg_mgr}" "${all_pkgs[@]}"; then
+        # 若合并安装失败且包含核心依赖，单独重试核心依赖，避免可选包（如 tcpdump）阻塞核心安装
+        if [ "${#core_pkgs[@]}" -gt 0 ] && [ "${#opt_cmds[@]}" -gt 0 ]; then
+            ui_warn "合并安装全部依赖失败，正在回退为仅安装核心依赖（${core_pkgs[*]}）..."
+            install_system_packages "${pkg_mgr}" "${core_pkgs[@]}" || true
+        fi
+    fi
+
+    remain_core="$(describe_missing_core_deps || true)"
+    if [ -n "${remain_core}" ]; then
+        ui_error "核心系统依赖未能自动补齐，仍缺少：${remain_core}"
+        return 1
+    fi
+
+    remain_opt="$(describe_missing_verify_deps || true)"
+    if [ -n "${remain_opt}" ]; then
+        ui_ok "核心系统依赖已就绪。"
+        ui_warn "以下可选验证依赖未能自动安装（将安全降级）：${remain_opt}"
+    else
+        ui_ok "核心与验证依赖已全部就绪（${all_pkgs[*]}）。"
+    fi
+    return 0
+}
+
+ensure_verify_dependencies() {
+    local from_menu="${1:-false}"
+    local missing_cmds="" pkg_mgr="" pkgs_str="" remain=""
+    local -a cmds=() pkgs=()
+
+    missing_cmds="$(describe_missing_verify_deps)" || return 0
+    read -r -a cmds <<< "${missing_cmds}"
 
     pkg_mgr="$(detect_package_manager)" || {
         ui_warn "缺少 ${missing_cmds}，且未识别受支持的包管理器（apt/dnf/yum/apk），无法自动安装。"
         return 1
     }
 
+    pkgs_str="$(resolve_packages_for_cmds "${pkg_mgr}" "${cmds[@]}")" || {
+        ui_warn "无法映射验证依赖包名（${missing_cmds}），将继续执行降级验证。"
+        return 1
+    }
+    read -r -a pkgs <<< "${pkgs_str}"
+
     if [ "${from_menu}" = "true" ]; then
-        ui_warn "未检测到抓包验证依赖：${missing_cmds}（需通过 ${pkg_mgr} 安装 ${pkgs[*]}）。"
+        ui_warn "未检测到完整验证依赖：${missing_cmds}（需通过 ${pkg_mgr} 安装 ${pkgs[*]}）。"
         ui_blank
-        if ! ui_confirm "是否自动安装 ${pkgs[*]} 以完成本机实包抽样验证？" "y"; then
+        if ! ui_confirm "是否自动安装 ${pkgs[*]} 以完成完整双栈探活与实包抽样验证？" "y"; then
             ui_warn "已跳过自动安装，将执行降级验证。"
             return 1
         fi
     fi
 
-    ui_info "未检测到 ${missing_cmds}，正在通过 ${pkg_mgr} 自动安装抓包验证依赖（${pkgs[*]}）..."
-    if install_system_packages "${pkg_mgr}" "${pkgs[@]}" \
-        && check_command_exists tcpdump \
-        && check_command_exists timeout; then
-        ui_ok "抓包验证依赖已就绪（${pkgs[*]}）。"
-        return 0
+    ui_info "未检测到 ${missing_cmds}，正在通过 ${pkg_mgr} 自动安装验证依赖（${pkgs[*]}）..."
+    if install_system_packages "${pkg_mgr}" "${pkgs[@]}"; then
+        remain="$(describe_missing_verify_deps || true)"
+        if [ -z "${remain}" ]; then
+            ui_ok "验证依赖已全部就绪（${pkgs[*]}）。"
+            return 0
+        fi
+        ui_warn "验证依赖部分未就绪（仍缺少 ${remain}），将继续执行降级验证。"
+        return 1
     fi
 
-    ui_warn "自动安装抓包验证依赖（${pkgs[*]}）失败，将继续执行降级验证。"
+    ui_warn "自动安装验证依赖（${pkgs[*]}）失败，将继续执行降级验证。"
     return 1
 }
 
@@ -1192,11 +1361,12 @@ capture_and_verify_syn_sample() {
 
 probe_tcp_endpoint() {
     local family="$1" host="$2" port="$3"
+    # 仅验证握手可达；-k 避免最小化系统缺少 ca-certificates 时误判为失败
     if check_command_exists curl; then
         if [ "${family}" = "4" ]; then
-            curl --noproxy '*' -4 -sS --connect-timeout 4 --max-time 6 -o /dev/null "https://${host}:${port}" 2>/dev/null && return 0 || return 1
+            curl --noproxy '*' -4 -k -sS --connect-timeout 4 --max-time 6 -o /dev/null "https://${host}:${port}" 2>/dev/null && return 0 || return 1
         else
-            curl --noproxy '*' -6 -sS --connect-timeout 4 --max-time 6 -o /dev/null "https://[${host}]:${port}" 2>/dev/null && return 0 || return 1
+            curl --noproxy '*' -6 -k -sS --connect-timeout 4 --max-time 6 -o /dev/null "https://[${host}]:${port}" 2>/dev/null && return 0 || return 1
         fi
     fi
     if check_command_exists timeout; then
@@ -1232,21 +1402,11 @@ probe_family_connectivity() {
 # ==============================================================================
 
 check_install_prerequisites() {
-    local missing=() cmd="" devs="" dev=""
-    for cmd in ip tc sysctl base64 gzip od awk; do
-        check_command_exists "${cmd}" || missing+=("${cmd}")
-    done
-    if ! check_command_exists sha256sum && ! check_command_exists shasum; then
-        missing+=("sha256sum/shasum")
-    fi
-    if [ "${#missing[@]}" -gt 0 ]; then
-        ui_error "缺少必要系统命令：${missing[*]}"
+    local missing_core="" devs="" dev=""
+    missing_core="$(describe_missing_core_deps || true)"
+    if [ -n "${missing_core}" ]; then
+        ui_error "缺少必要系统命令：${missing_core}"
         return 1
-    fi
-
-    if check_command_exists modprobe; then
-        modprobe sch_ingress 2>/dev/null || true
-        modprobe cls_bpf 2>/dev/null || true
     fi
 
     devs="$(detect_default_egress_devs)"
@@ -1430,22 +1590,50 @@ action_install() {
     local from_menu="${1:-false}"
     local devs="" dev="" sec="" snap_dir=""
     local base_v4=127 base_v6=127 after_v4=127 after_v6=127
+    local missing_core="" missing_opt="" pkg_mgr="" planned_pkgs=""
+    local -a plan_cmds=()
 
     ui_section "安装 / 启用 macOS TCP SYN 指纹对齐"
-    ui_info "正在检查运行环境、内核模块与默认出口网卡..."
-    if ! check_install_prerequisites; then
+    ui_info "正在检查运行环境、系统依赖与默认出口网卡..."
+
+    missing_core="$(describe_missing_core_deps || true)"
+    missing_opt="$(describe_missing_verify_deps || true)"
+    pkg_mgr="$(detect_package_manager 2>/dev/null || true)"
+
+    if [ -n "${missing_core}" ] && [ -z "${pkg_mgr}" ]; then
+        ui_error "缺少必要系统命令：${missing_core}，且未识别受支持的包管理器（apt/dnf/yum/apk）。"
         [ "${from_menu}" = "true" ] && ui_pause
         return 1
     fi
 
-    devs="$(detect_default_egress_devs)"
+    if [ -z "${missing_core}" ]; then
+        if ! check_install_prerequisites; then
+            [ "${from_menu}" = "true" ] && ui_pause
+            return 1
+        fi
+    fi
+
+    if [ -n "${pkg_mgr}" ] && { [ -n "${missing_core}" ] || [ -n "${missing_opt}" ]; }; then
+        read -r -a plan_cmds <<< "${missing_core} ${missing_opt}"
+        planned_pkgs="$(resolve_packages_for_cmds "${pkg_mgr}" "${plan_cmds[@]}" 2>/dev/null || true)"
+    fi
+
     ui_section "影响范围与部署参数"
-    ui_kv "出口网卡" "$(printf '%s' "${devs}" | paste -sd ', ' -)"
-    while IFS= read -r dev; do
-        [ -n "${dev}" ] || continue
-        sec="$(resolve_ebpf_section_for_dev "${dev}")"
-        ui_kv "网卡 ${dev}" "arphrd=$(get_iface_arphrd_type "${dev}") -> section=${sec}"
-    done <<< "${devs}"
+    if check_command_exists ip && check_command_exists awk; then
+        devs="$(detect_default_egress_devs)"
+        if [ -n "${devs}" ]; then
+            ui_kv "出口网卡" "$(printf '%s' "${devs}" | paste -sd ', ' -)"
+            while IFS= read -r dev; do
+                [ -n "${dev}" ] || continue
+                sec="$(resolve_ebpf_section_for_dev "${dev}" 2>/dev/null || echo "unsupported")"
+                ui_kv "网卡 ${dev}" "arphrd=$(get_iface_arphrd_type "${dev}") -> section=${sec}"
+            done <<< "${devs}"
+        else
+            ui_kv "出口网卡" "待补齐依赖后探测"
+        fi
+    else
+        ui_kv "出口网卡" "待补齐核心网络工具后自动探测"
+    fi
     ui_kv "tc filter 槽位" "egress pref ${TC_FILTER_PRIO} handle ${TC_FILTER_HANDLE} (da)"
     ui_kv "eBPF 产物路径" "${INSTALLED_OBJ_PATH}"
     ui_kv "sysctl 调优文件" "${SYSCTL_DROPIN_PATH}"
@@ -1455,14 +1643,15 @@ action_install() {
     else
         ui_kv "sysctl.conf 冲突" "无"
     fi
-    local missing_cap=""
-    if missing_cap="$(describe_missing_capture_deps)"; then
-        ui_kv "抓包验证依赖" "缺少 ${missing_cap}，安装完成后将自动补齐"
+    if [ -z "${missing_core}" ] && [ -z "${missing_opt}" ]; then
+        ui_kv "系统依赖状态" "全部已就绪"
+    elif [ -n "${planned_pkgs}" ]; then
+        ui_kv "系统依赖状态" "缺少 ${missing_core:+核心[${missing_core}] }${missing_opt:+验证[${missing_opt}]}（确认后将通过 ${pkg_mgr} 安装 ${planned_pkgs}）"
     else
-        ui_kv "抓包验证依赖" "tcpdump 与 timeout 已就绪"
+        ui_kv "系统依赖状态" "缺少验证[${missing_opt}]（无受支持包管理器，将降级验证）"
     fi
 
-    # 菜单路径必须人工确认；--yes 仅适用于 CLI 非交互调用
+    # 菜单路径必须人工确认；--yes 仅适用于 CLI 非交互调用（依赖安装严格在确认后执行）
     if [ "${from_menu}" = "true" ] || [ "${ASSUME_YES}" != "true" ]; then
         ui_blank
         if ! ui_confirm "确认安装并立即启用 eBPF TCP SYN 指纹对齐？" "y"; then
@@ -1470,6 +1659,17 @@ action_install() {
             [ "${from_menu}" = "true" ] && ui_pause
             return 0
         fi
+    fi
+
+    if ! ensure_install_dependencies; then
+        [ "${from_menu}" = "true" ] && ui_pause
+        return 1
+    fi
+
+    # 确认前因缺核心依赖跳过的完整预检，在补齐后补做
+    if [ -n "${missing_core}" ] && ! check_install_prerequisites; then
+        [ "${from_menu}" = "true" ] && ui_pause
+        return 1
     fi
 
     if [ "${SKIP_PROBE}" != "true" ]; then
@@ -1572,12 +1772,6 @@ action_install() {
     fi
 
     rm -rf "${snap_dir}"
-    if describe_missing_capture_deps >/dev/null; then
-        ui_section "补齐实包抽样验证依赖"
-        if ! ensure_capture_dependencies false; then
-            ui_blank
-        fi
-    fi
     ui_ok "macOS TCP SYN 指纹对齐已部署并生效。"
     [ "${from_menu}" = "true" ] && ui_pause
     return 0
@@ -1745,6 +1939,14 @@ action_verify() {
         done <<< "${devs}"
     fi
 
+    if describe_missing_verify_deps >/dev/null; then
+        # 菜单路径询问确认，CLI 路径仅在显式 --yes 时自动补齐；默认只读 verify 不改动系统包
+        if [ "${from_menu}" = "true" ] || [ "${ASSUME_YES}" = "true" ]; then
+            ui_section "检查并补齐验证依赖"
+            ensure_verify_dependencies "${from_menu}" || true
+        fi
+    fi
+
     ui_section "校验双栈外网 TCP 握手"
     if has_default_route_family 4; then
         probe_family_connectivity 4
@@ -1779,13 +1981,6 @@ action_verify() {
     local missing_cap=""
     if has_default_route_family 4 || has_default_route_family 6; then
         ui_section "tcpdump 出站 SYN 实包抽样验证"
-        if describe_missing_capture_deps >/dev/null; then
-            # 菜单路径询问确认，CLI 路径仅在显式 --yes 时自动补齐；默认只读 verify 不改动系统包
-            if [ "${from_menu}" = "true" ] || [ "${ASSUME_YES}" = "true" ]; then
-                ensure_capture_dependencies "${from_menu}" || true
-            fi
-        fi
-
         if check_command_exists tcpdump && check_command_exists timeout; then
             if has_default_route_family 4; then
                 capture_and_verify_syn_sample 4 "1.1.1.1" || ok_all=false
@@ -1903,7 +2098,7 @@ show_main_menu() {
         ui_blank
         ui_menu_item "1" "安装 / 覆盖安装并启用 macOS TCP SYN 指纹对齐"
         ui_menu_item "2" "查看当前运行状态、双栈网卡与 sysctl"
-        ui_menu_item "3" "执行连通性与 TCP SYN 实包校验（缺失 tcpdump 时询问自动补齐）"
+        ui_menu_item "3" "执行连通性与 TCP SYN 实包校验（缺失验证依赖时询问自动补齐）"
         ui_menu_item "4" "重新应用 eBPF 挂载与 sysctl"
         ui_menu_item "5" "停止服务并临时卸载 eBPF filter（保留文件）"
         ui_menu_item "6" "彻底卸载（移除服务、sysctl 与全部文件）"
