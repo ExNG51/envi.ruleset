@@ -18,7 +18,7 @@
 
 set -u
 
-SCRIPT_VERSION="2026.12.07-r2"
+SCRIPT_VERSION="2026.12.07-r3"
 SCRIPT_DISPLAY_NAME="macOS TCP SYN 指纹对齐管理脚本"
 
 INSTALL_LIB_DIR="${INSTALL_LIB_DIR:-/usr/local/lib/tcp-fp-macos}"
@@ -287,7 +287,7 @@ macOS TCP SYN 指纹对齐管理脚本（eBPF tc egress）
   apply      重新应用 sysctl 与全出口双栈 eBPF filter
   stop       停止服务并临时卸载 eBPF filter（保留文件与配置）
   status     查看服务状态、挂载网卡与 sysctl 生效值
-  verify     执行 sysctl、tc 挂载、双栈握手与可选 tcpdump 实包校验
+  verify     执行 sysctl、tc 挂载、双栈握手与 tcpdump 实包校验（配合 --yes 可自动补齐缺失依赖）
   uninstall  彻底卸载并恢复备份的 sysctl 配置
 
 选项：
@@ -1004,6 +1004,189 @@ EOF
 }
 
 # ==============================================================================
+# 抓包验证依赖自动安装（支持 apt/dnf/yum/apk，失败安全降级）
+# ==============================================================================
+
+detect_package_manager() {
+    if check_command_exists apt-get; then
+        printf '%s\n' "apt"
+    elif check_command_exists dnf; then
+        printf '%s\n' "dnf"
+    elif check_command_exists yum; then
+        printf '%s\n' "yum"
+    elif check_command_exists apk; then
+        printf '%s\n' "apk"
+    else
+        return 1
+    fi
+}
+
+install_system_packages() {
+    local pkg_mgr="$1" err_file="" err_tail="" rc=0
+    shift
+    [ "$#" -gt 0 ] || return 0
+
+    err_file="$(mktemp "${TMPDIR:-/tmp}/tcp-fp-pkg.XXXXXX")" || err_file=""
+
+    # 使用包管理器原生网络超时参数，避免用外层 timeout 强杀 dpkg/rpm 留下半配置状态
+    case "${pkg_mgr}" in
+        apt)
+            if [ -n "${err_file}" ]; then
+                DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=1 update -qq >/dev/null 2>"${err_file}" \
+                    && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=1 install -y --no-install-recommends "$@" >/dev/null 2>"${err_file}"
+                rc=$?
+            else
+                DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=1 update -qq >/dev/null 2>&1 \
+                    && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=1 install -y --no-install-recommends "$@" >/dev/null 2>&1
+                rc=$?
+            fi
+            ;;
+        dnf)
+            dnf --setopt=timeout=15 --setopt=retries=1 install -y "$@" >/dev/null 2>"${err_file:-/dev/null}"
+            rc=$?
+            ;;
+        yum)
+            yum --setopt=timeout=15 --setopt=retries=1 install -y "$@" >/dev/null 2>"${err_file:-/dev/null}"
+            rc=$?
+            ;;
+        apk)
+            apk add --no-cache "$@" >/dev/null 2>"${err_file:-/dev/null}"
+            rc=$?
+            ;;
+        *)
+            [ -n "${err_file}" ] && rm -f "${err_file}"
+            return 1
+            ;;
+    esac
+
+    if [ "${rc}" -ne 0 ] && [ -n "${err_file}" ] && [ -s "${err_file}" ]; then
+        err_tail="$(tail -n 2 "${err_file}" | tr '\n' ' ' | sed -E 's/[[:space:]]+/ /g; s/ $//')"
+        [ -n "${err_tail}" ] && ui_warn "包管理器错误摘要（rc=${rc}）：${err_tail}"
+    fi
+    [ -n "${err_file}" ] && rm -f "${err_file}"
+    return "${rc}"
+}
+
+describe_missing_capture_deps() {
+    local missing=()
+    check_command_exists tcpdump || missing+=("tcpdump")
+    check_command_exists timeout || missing+=("timeout")
+    if [ "${#missing[@]}" -eq 0 ]; then
+        return 1
+    fi
+    printf '%s\n' "${missing[*]}"
+    return 0
+}
+
+ensure_capture_dependencies() {
+    local from_menu="${1:-false}"
+    local missing_cmds="" pkg_mgr=""
+    local -a pkgs=()
+
+    missing_cmds="$(describe_missing_capture_deps)" || return 0
+    check_command_exists tcpdump || pkgs+=("tcpdump")
+    check_command_exists timeout || pkgs+=("coreutils")
+
+    pkg_mgr="$(detect_package_manager)" || {
+        ui_warn "缺少 ${missing_cmds}，且未识别受支持的包管理器（apt/dnf/yum/apk），无法自动安装。"
+        return 1
+    }
+
+    if [ "${from_menu}" = "true" ]; then
+        ui_warn "未检测到抓包验证依赖：${missing_cmds}（需通过 ${pkg_mgr} 安装 ${pkgs[*]}）。"
+        ui_blank
+        if ! ui_confirm "是否自动安装 ${pkgs[*]} 以完成本机实包抽样验证？" "y"; then
+            ui_warn "已跳过自动安装，将执行降级验证。"
+            return 1
+        fi
+    fi
+
+    ui_info "未检测到 ${missing_cmds}，正在通过 ${pkg_mgr} 自动安装抓包验证依赖（${pkgs[*]}）..."
+    if install_system_packages "${pkg_mgr}" "${pkgs[@]}" \
+        && check_command_exists tcpdump \
+        && check_command_exists timeout; then
+        ui_ok "抓包验证依赖已就绪（${pkgs[*]}）。"
+        return 0
+    fi
+
+    ui_warn "自动安装抓包验证依赖（${pkgs[*]}）失败，将继续执行降级验证。"
+    return 1
+}
+
+resolve_route_dev_for_target() {
+    local family="$1" host="$2" dev=""
+    dev="$(ip "-${family}" route get "${host}" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev") {print $(i+1); exit}}' || true)"
+    if [ -n "${dev}" ] && [ "${dev}" != "lo" ]; then
+        printf '%s\n' "${dev}"
+        return 0
+    fi
+    list_default_route_devs_for_family "${family}" | awk 'NF && $0 != "lo"' | head -n 1
+}
+
+capture_and_verify_syn_sample() {
+    local family="$1" host="$2" capture_dev="" capture_filter="" tcpdump_out=""
+    local cap_out="" cap_err="" td_pid="" ready=false
+    capture_dev="$(resolve_route_dev_for_target "${family}" "${host}")"
+    [ -n "${capture_dev}" ] || return 1
+
+    if [ "${family}" = "4" ]; then
+        capture_filter="ip and dst host ${host} and tcp[tcpflags] & (tcp-syn|tcp-ack) == tcp-syn and dst port 443"
+    else
+        capture_filter="ip6 and dst host ${host} and tcp and dst port 443 and (ip6[53] & 0x12 == 0x02)"
+    fi
+
+    cap_out="$(mktemp "${TMPDIR:-/tmp}/tcp-fp-cap-out.XXXXXX")" || return 1
+    cap_err="$(mktemp "${TMPDIR:-/tmp}/tcp-fp-cap-err.XXXXXX")" || { rm -f "${cap_out}"; return 1; }
+
+    ui_info "正在网卡 ${capture_dev} 抓取 1 个出站 IPv${family} (${host}:443) SYN 包..."
+    # 后台启动 tcpdump 并严格等待 listening on 就绪信号后再前台探活，彻底消除竞态与孤儿进程
+    timeout 8 tcpdump -l -c 1 -nnvvv -i "${capture_dev}" "${capture_filter}" >"${cap_out}" 2>"${cap_err}" &
+    td_pid=$!
+
+    while kill -0 "${td_pid}" 2>/dev/null; do
+        if grep -q 'listening on' "${cap_err}" 2>/dev/null; then
+            ready=true
+            break
+        fi
+        sleep 1
+    done
+
+    if [ "${ready}" = "true" ] && kill -0 "${td_pid}" 2>/dev/null; then
+        probe_tcp_endpoint "${family}" "${host}" "443" >/dev/null 2>&1 || true
+    fi
+    if [ "${ready}" = "true" ] && kill -0 "${td_pid}" 2>/dev/null; then
+        sleep 1
+        if kill -0 "${td_pid}" 2>/dev/null; then
+            probe_tcp_endpoint "${family}" "${host}" "443" >/dev/null 2>&1 || true
+        fi
+    fi
+
+    wait "${td_pid}" 2>/dev/null || true
+    tcpdump_out="$(cat "${cap_out}" 2>/dev/null || true)"
+    rm -f "${cap_out}" "${cap_err}"
+
+    if [ -z "${tcpdump_out}" ]; then
+        if [ "${ready}" != "true" ]; then
+            ui_warn "tcpdump 未能在限定时间内于网卡 ${capture_dev} 就绪监听，已跳过 IPv${family} 抓包。"
+        else
+            ui_warn "未在 8 秒内于网卡 ${capture_dev} 捕获到出站 IPv${family}:443 SYN 包。"
+        fi
+        return 1
+    fi
+
+    ui_blank
+    ui_print "${tcpdump_out}"
+    ui_blank
+    if printf '%s' "${tcpdump_out}" | grep -q 'win 65535' \
+        && printf '%s' "${tcpdump_out}" | grep -q 'mss .*,nop,wscale 6,nop,nop,TS .*,sackOK,eol'; then
+        ui_ok "IPv${family} 实包抽样命中 macOS (XNU) TCP SYN 指纹！"
+        return 0
+    fi
+    ui_warn "IPv${family} 已抓到 SYN 包，但未完整匹配预期 macOS 字段，请核对上方抓包详情。"
+    return 1
+}
+
+# ==============================================================================
 # 双栈 TCP 握手连通性探活（禁用代理环境变量干扰；严格区分 0=成功 / 1=失败 / 127=缺工具）
 # ==============================================================================
 
@@ -1272,6 +1455,12 @@ action_install() {
     else
         ui_kv "sysctl.conf 冲突" "无"
     fi
+    local missing_cap=""
+    if missing_cap="$(describe_missing_capture_deps)"; then
+        ui_kv "抓包验证依赖" "缺少 ${missing_cap}，安装完成后将自动补齐"
+    else
+        ui_kv "抓包验证依赖" "tcpdump 与 timeout 已就绪"
+    fi
 
     # 菜单路径必须人工确认；--yes 仅适用于 CLI 非交互调用
     if [ "${from_menu}" = "true" ] || [ "${ASSUME_YES}" != "true" ]; then
@@ -1383,6 +1572,12 @@ action_install() {
     fi
 
     rm -rf "${snap_dir}"
+    if describe_missing_capture_deps >/dev/null; then
+        ui_section "补齐实包抽样验证依赖"
+        if ! ensure_capture_dependencies false; then
+            ui_blank
+        fi
+    fi
     ui_ok "macOS TCP SYN 指纹对齐已部署并生效。"
     [ "${from_menu}" = "true" ] && ui_pause
     return 0
@@ -1525,7 +1720,7 @@ action_status() {
 
 action_verify() {
     local from_menu="${1:-false}"
-    local devs="" dev="" ok_all=true tcpdump_out="" first_dev="" rc4=127 rc6=127
+    local devs="" dev="" ok_all=true rc4=127 rc6=127
 
     ui_section "校验 sysctl 与 eBPF 挂载"
     if verify_sysctl_runtime; then
@@ -1541,7 +1736,6 @@ action_verify() {
     else
         while IFS= read -r dev; do
             [ -n "${dev}" ] || continue
-            [ -z "${first_dev}" ] && first_dev="${dev}"
             if is_ebpf_attached_on_dev "${dev}"; then
                 ui_ok "网卡 ${dev} 已挂载 tcp_fp_macos eBPF filter。"
             else
@@ -1582,37 +1776,26 @@ action_verify() {
         ui_info "未配置 IPv6 默认路由，跳过 IPv6 握手测试。"
     fi
 
-    if [ -n "${first_dev}" ] && check_command_exists tcpdump && check_command_exists timeout; then
+    local missing_cap=""
+    if has_default_route_family 4 || has_default_route_family 6; then
         ui_section "tcpdump 出站 SYN 实包抽样验证"
-        ui_info "正在网卡 ${first_dev} 抓取 1 个出站 443 SYN 包..."
-        (
-            sleep 0.3
-            probe_tcp_endpoint 4 "1.1.1.1" "443" >/dev/null 2>&1 || true
-        ) &
-        tcpdump_out="$(timeout 4 tcpdump -c 1 -nnvvv -i "${first_dev}" 'ip and tcp[tcpflags] & (tcp-syn|tcp-ack) == tcp-syn and dst port 443' 2>/dev/null || true)"
-        wait || true
+        if describe_missing_capture_deps >/dev/null; then
+            # 菜单路径询问确认，CLI 路径仅在显式 --yes 时自动补齐；默认只读 verify 不改动系统包
+            if [ "${from_menu}" = "true" ] || [ "${ASSUME_YES}" = "true" ]; then
+                ensure_capture_dependencies "${from_menu}" || true
+            fi
+        fi
 
-        if [ -n "${tcpdump_out}" ]; then
-            ui_blank
-            ui_print "${tcpdump_out}"
-            ui_blank
-            if printf '%s' "${tcpdump_out}" | grep -q 'win 65535' \
-                && printf '%s' "${tcpdump_out}" | grep -q 'mss .*,nop,wscale 6,nop,nop,TS .*,sackOK,eol'; then
-                ui_ok "实包抽样命中 macOS (XNU) TCP SYN 指纹！"
-            else
-                ui_warn "已抓到 SYN 包，但未完整匹配预期 macOS 字段，请核对上方抓包详情。"
-                ok_all=false
+        if check_command_exists tcpdump && check_command_exists timeout; then
+            if has_default_route_family 4; then
+                capture_and_verify_syn_sample 4 "1.1.1.1" || ok_all=false
+            fi
+            if has_default_route_family 6; then
+                capture_and_verify_syn_sample 6 "2606:4700:4700::1111" || ok_all=false
             fi
         else
-            ui_warn "未在 4 秒内捕获到出站 IPv4:443 SYN 包，可手动运行 tcpdump 复核。"
-        fi
-    elif [ -n "${first_dev}" ]; then
-        if ! check_command_exists tcpdump && ! check_command_exists timeout; then
-            ui_warn "缺少 tcpdump 与 timeout，已跳过本机实包抓包抽样（验证降级；可经 Surge 访问 browserleaks.com/ip 核验）。"
-        elif ! check_command_exists tcpdump; then
-            ui_warn "缺少 tcpdump，已跳过本机实包抓包抽样（验证降级；可经 Surge 访问 browserleaks.com/ip 核验）。"
-        else
-            ui_warn "缺少 timeout，已跳过本机实包抓包抽样（验证降级；可手动使用 tcpdump 核验）。"
+            missing_cap="$(describe_missing_capture_deps || true)"
+            ui_warn "缺少 ${missing_cap:-tcpdump/timeout}，已跳过本机实包抓包抽样（验证降级；可运行 verify --yes 或 install 自动补齐依赖，或经 Surge 访问 browserleaks.com/ip 核验）。"
         fi
     fi
 
@@ -1720,7 +1903,7 @@ show_main_menu() {
         ui_blank
         ui_menu_item "1" "安装 / 覆盖安装并启用 macOS TCP SYN 指纹对齐"
         ui_menu_item "2" "查看当前运行状态、双栈网卡与 sysctl"
-        ui_menu_item "3" "执行连通性与 TCP SYN 实包校验"
+        ui_menu_item "3" "执行连通性与 TCP SYN 实包校验（缺失 tcpdump 时询问自动补齐）"
         ui_menu_item "4" "重新应用 eBPF 挂载与 sysctl"
         ui_menu_item "5" "停止服务并临时卸载 eBPF filter（保留文件）"
         ui_menu_item "6" "彻底卸载（移除服务、sysctl 与全部文件）"
