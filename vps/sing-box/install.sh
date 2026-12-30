@@ -391,7 +391,8 @@ github_json() {
     if type -P jq >/dev/null; then
         jq -sr --arg asset "$asset" '
             if length != 1 then error("invalid response") else .[0] end |
-            if $asset != "" then .assets[] | select(.name == $asset) | .digest
+            if $asset != "" then
+                .assets[] | select(.name == $asset) | .digest | strings | select(test("\\Asha256:[0-9a-f]{64}\\z"))
             elif type == "array" then length, (.[] |
                 select(.draft == false and .prerelease == false) |
                 .tag_name | strings | select(test("^sing-box-v[0-9]+(\\.[0-9]+)+\\z")))
@@ -943,6 +944,10 @@ show_install_header() {
     [[ ${INSTALL_VERSION_POLICY_MESSAGE:-} ]] && ui_info "$INSTALL_VERSION_POLICY_MESSAGE"
 }
 
+copy_local_runtime() {
+    cp -a LICENSE README.md install.sh sing-box.sh src "$1/"
+}
+
 execute_install() {
     # start installing...
     msg warn "开始安装..."
@@ -1031,7 +1036,7 @@ execute_install() {
 
     # copy sh file or unzip sh zip file.
     if [[ $local_install ]]; then
-        write_or_plan_file "$is_sh_dir/" safe_copy_contents "$PWD" "$is_sh_dir"
+        write_or_plan_file "$is_sh_dir/" copy_local_runtime "$is_sh_dir" || err "本地脚本安装失败."
     else
         write_or_plan_file "$is_sh_dir/" backup_path_before_write "$is_sh_dir"
         write_or_plan_file "$is_sh_dir/" tar zxf "$is_sh_ok" -C "$is_sh_dir"
@@ -1100,7 +1105,7 @@ stage_script_update() {
     local stage=$tmpdir/staged-sh
     mkdir "$stage" || err "无法创建暂存目录."
     if [[ $local_install ]]; then
-        cp -a LICENSE README.md install.sh sing-box.sh src "$stage/" || err "本地脚本暂存失败."
+        copy_local_runtime "$stage" || err "本地脚本暂存失败."
     else
         download sh && [[ -s $is_sh_ok ]] || err "脚本下载失败."
         tar zxf "$is_sh_ok" -C "$stage" || err "脚本解压失败."

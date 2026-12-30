@@ -30,8 +30,8 @@ done
 assert_match 'safe_chmod_path \+x "\$is_core_bin" "\$is_sh_dir/\$is_core\.sh"' install.sh \
     'installer must chmod the management script target before running /usr/local/bin/sing-box'
 
-assert_match 'safe_chmod_path \+x "\$is_sh_dir/\$is_core\.sh"' src/download.sh \
-    'script update must chmod the management script target, not only command symlinks'
+assert_match 'chmod \+x "\$stage/sing-box\.sh"' src/download.sh \
+    'script update must make the staged launcher executable before copying it'
 
 assert_match 'run: bash tests/install-command-permissions\.sh' "$WORKFLOW_FILE" \
     'release workflow must run command permission checks before packaging'

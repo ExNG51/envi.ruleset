@@ -1109,6 +1109,14 @@ uninstall_warn_tuic_hop_instances() {
     ui_blank
 }
 
+# 旧版本地安装可能包含测试目录和仓库元数据。未知条目留给用户处理。
+is_managed_script_entry() {
+    case ${1##*/} in
+    LICENSE | README.md | install.sh | sing-box.sh | src | tests | .gitignore | .DS_Store) return 0 ;;
+    *) return 1 ;;
+    esac
+}
+
 uninstall() {
     local path
     if [[ $is_caddy ]]; then
@@ -1130,8 +1138,10 @@ uninstall() {
     for path in "$is_conf_dir"/*.json; do
         [[ -e $path || -L $path ]] && safe_remove_path "$path"
     done
-    for path in "$is_sh_dir"/*; do
-        [[ -e $path || -L $path ]] && safe_remove_path "$path"
+    for path in "$is_sh_dir"/* "$is_sh_dir"/.gitignore "$is_sh_dir"/.DS_Store; do
+        [[ -e $path || -L $path ]] || continue
+        is_managed_script_entry "$path" || continue
+        safe_remove_path "$path" || return 1
     done
     rmdir "$is_conf_dir" "$is_core_dir/bin" "$is_sh_dir" "$is_core_dir" "$is_log_dir" 2>/dev/null || true
     if [[ $is_systemd ]]; then
@@ -1548,7 +1558,11 @@ run_with_backup_transaction() {
     local status
     shift
 
-    begin_backup_transaction_if_needed "$operation" && should_finalize=true
+    if begin_backup_transaction_if_needed "$operation"; then
+        should_finalize=true
+    elif [[ $? != 1 ]]; then
+        return 1
+    fi
     "$@"
     status=$?
     if [[ $should_finalize == true ]]; then
@@ -1556,7 +1570,7 @@ run_with_backup_transaction() {
             [[ ${IS_BACKUP_TXN_DIR:-} ]] && rm -rf "$IS_BACKUP_TXN_DIR"
             IS_BACKUP_ACTIVE=false
         else
-            finalize_backup_transaction
+            finalize_backup_transaction || return 1
         fi
     fi
     return $status
@@ -2154,9 +2168,18 @@ get() {
         _green "安装 Caddy 成功.\n"
         ;;
     reinstall)
-        local reinstall_tmp rc=0 is_install_sh=true
+        local reinstall_tmp path rc=0 is_install_sh=true
+        [[ -d $is_sh_dir && ! -L $is_sh_dir && ${IS_BACKUP_ACTIVE:-false} != true ]] ||
+            { err "请检查脚本目录和未完成的备份事务."; return 1; }
+        for path in "$is_sh_dir"/* "$is_sh_dir"/.[!.]* "$is_sh_dir"/..?*; do
+            [[ -e $path || -L $path ]] || continue
+            is_managed_script_entry "$path" || {
+                err "重装前请先移走未知文件: $path"
+                return 1
+            }
+        done
         reinstall_tmp=$(mktemp) || return 1
-        if ! cp "$is_sh_dir/install.sh" "$reinstall_tmp" || ! uninstall; then
+        if ! cp "$is_sh_dir/install.sh" "$reinstall_tmp" || ! run_with_backup_transaction uninstall uninstall; then
             rm -f "$reinstall_tmp"
             return 1
         fi
@@ -2407,7 +2430,7 @@ url_qr() {
 update() {
     is_update_target=$1
     shift || true
-    unset is_new_ver is_update_backup_finalize
+    unset is_new_ver
 
     case $is_update_target in
     1 | core | $is_core)
@@ -2476,9 +2499,40 @@ update() {
         msg "\n发现 $is_show_name 新版本: $(_green "$latest_ver")\n"
         is_new_ver=$latest_ver
     fi
-    begin_backup_transaction_if_needed "update-$is_update_name" && is_update_backup_finalize=1
-    download $is_update_name $is_new_ver
-    [[ $is_update_backup_finalize ]] && finalize_backup_transaction && unset is_update_backup_finalize
+    local should_finalize=false txn rc=0
+    if [[ $is_update_name == sh ]]; then
+        local IS_BACKUP_RETURN_ERRORS=true
+    fi
+    if begin_backup_transaction_if_needed "update-$is_update_name"; then
+        should_finalize=true
+        txn=$IS_BACKUP_TXN_DIR
+    elif [[ $? != 1 ]]; then
+        return 1
+    fi
+    download "$is_update_name" "$is_new_ver" || rc=$?
+    if [[ $rc == 0 && $should_finalize == true ]]; then
+        finalize_backup_transaction || rc=$?
+    fi
+    if [[ $rc != 0 ]]; then
+        if [[ $is_update_name == sh && $should_finalize == true ]]; then
+            # manifest 在首次写入前落盘。下载或暂存失败时不回滚历史 latest。
+            if [[ ! -f $txn/manifest.json ]]; then
+                IS_BACKUP_ACTIVE=false
+                BACKUP_TRANSACTION_DIR=
+                rmdir "$txn" 2>/dev/null || true
+            elif ! IS_BACKUP_ROLLBACK_SKIP_SERVICES=true rollback_current_backup_transaction --yes; then
+                # 持续写盘失败时，直接从首次写入前的固定快照恢复。
+                IS_BACKUP_ACTIVE=false
+                BACKUP_TRANSACTION_DIR=
+                rollback_validate_manifest "$txn/manifest.json" &&
+                    rollback_preflight_backup_files "$txn" "$txn/manifest.json" &&
+                    rollback_apply_manifest "$txn" "$txn/manifest.json" ||
+                    err "自动恢复失败，请检查备份: $txn"
+            fi
+        fi
+        err "$is_show_name 更新失败."
+        return 1
+    fi
     msg "更新成功, 当前 $is_show_name 版本: $(_green $is_new_ver)\n"
     local release_tag=$is_new_ver
     if [[ $is_update_name == sh ]]; then
@@ -2644,7 +2698,7 @@ is_main_menu() {
                 get test-run
                 ;;
             4)
-                run_with_backup_transaction reinstall get reinstall
+                get reinstall || continue
                 break
                 ;;
             5)
@@ -2675,7 +2729,12 @@ is_main_menu() {
 
 # check prefer args, if not exist prefer args and show main menu
 main() {
+    if (( $# == 0 )); then
+        is_main_menu
+        return
+    fi
     case $1 in
+    "") err "命令不能为空."; return 1 ;;
     a | add | gen | no-auto-tls)
         [[ $1 == 'gen' ]] && is_gen=1
         [[ $1 == 'no-auto-tls' ]] && is_no_auto_tls=1

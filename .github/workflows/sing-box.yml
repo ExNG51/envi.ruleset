@@ -177,7 +177,7 @@ jobs:
           elif [[ "$tag_exists" == true && "$release_exists" == true ]]; then
             is_draft="$(jq -r '.draft' "$resp_file")"
             is_prerelease="$(jq -r '.prerelease' "$resp_file")"
-            asset_digest="$(jq -r '.assets[] | select(.name == "code.tar.gz") | .digest // empty' "$resp_file")"
+            asset_digest="$(jq -r '.assets[] | select(.name == "code.tar.gz") | .digest | strings | select(test("\\Asha256:[0-9a-f]{64}\\z"))' "$resp_file")"
             rm -f "$resp_file"
             if [[ "$is_draft" == "false" && "$is_prerelease" == "false" && "$asset_digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
               echo "should_release=false" >> "$GITHUB_OUTPUT"

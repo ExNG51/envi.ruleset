@@ -185,6 +185,7 @@ init_backup_transaction() {
     BACKUP_TRANSACTION_DIR=$IS_BACKUP_TXN_DIR
     IS_BACKUP_CREATED_AT=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
     IS_BACKUP_RECORDED_PATHS=$'\n'
+    IS_BACKUP_SNAPSHOT_DIRS=()
     IS_BACKUP_MANIFEST_FILES=()
     mkdir "$IS_BACKUP_TXN_DIR" || {
         backup_die "无法创建备份事务目录: $IS_BACKUP_TXN_DIR"
@@ -198,8 +199,7 @@ begin_backup_transaction_if_needed() {
     if [[ $IS_BACKUP_ACTIVE == true ]]; then
         return 1
     fi
-    init_backup_transaction "$operation"
-    return 0
+    init_backup_transaction "$operation" || return 2
 }
 
 backup_path_before_write() {
@@ -213,6 +213,18 @@ backup_path_before_write() {
     [[ $path ]] || return 0
     [[ $IS_BACKUP_ACTIVE == true ]] || init_backup_transaction managed-write || return 1
     backup_path_recorded "$path" && return 0
+    # 子项以父快照为准。已有文件不可重复复制，新建路径仍要在清单中标记。
+    local parent snapshot
+    if (( ${#IS_BACKUP_SNAPSHOT_DIRS[@]} )); then
+        for parent in "${IS_BACKUP_SNAPSHOT_DIRS[@]}"; do
+            [[ $path == "$parent"/* ]] || continue
+            snapshot=$IS_BACKUP_TXN_DIR/$(backup_relative_path "$parent")/${path#"$parent"/}
+            if [[ ! -e $snapshot && ! -L $snapshot ]]; then
+                record_manifest_file "$path" "" missing false null
+            fi
+            return 0
+        done
+    fi
 
     backup_rel=$(backup_relative_path "$path")
     if [[ -e $path || -L $path ]]; then
@@ -231,6 +243,7 @@ backup_path_before_write() {
                 backup_die "备份失败: $path"
                 return 1
             }
+            [[ $type == directory ]] && IS_BACKUP_SNAPSHOT_DIRS+=("${path%/}")
         fi
     fi
 

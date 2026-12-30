@@ -18,7 +18,20 @@ if [[ $1 == child ]]; then
     export TMPDIR="$root/tmp" PATH="$root/mock:$PATH"
     ensure_root_for_execution() { :; }
     detect_install_environment() { :; }
-    execute_install() { echo full >>"$root/full"; }
+    if [[ $fault == local-full ]]; then
+        # 执行真实 -l 安装到脚本复制完成，拦截后续 core 安装和主机操作。
+        install_pkg() { touch "$is_pkg_ok"; }
+        update-ca-certificates() { :; }
+        get_ip() { ip=127.0.0.1; }
+        download_or_plan_asset() { touch "$is_core_ok"; }
+        write_or_plan_file() {
+            [[ $1 != "$is_core_dir/bin/" ]] || exit 0
+            shift
+            "$@" || exit 1
+        }
+    else
+        execute_install() { echo full >>"$root/full"; }
+    fi
     _wget() {
         case "$*" in
         *'releases?per_page=30&page=1&'*)
@@ -210,23 +223,63 @@ run_case 0 local -l --yes --update-script
 main rollback "$(cat "$is_backup_dir/latest")" --yes >"$root/result"
 [[ ! -L $sb && ! -e $sb && ! -e $root/unexpected && $(protected) == "$baseline" ]]
 
-# 保留原 main 和确认逻辑，仅替换系统探测和安装动作。
+# 保留真实 uninstall、安装状态检查和交互确认，只隔离宿主机路径、服务和安装动作。
 export root
-uninstall() { echo called >"$root/uninstalled"; }
-if get reinstall <<<y 2>"$root/copy-error"; then exit 1; fi
-[[ ! -e $root/uninstalled ]]
+is_core=sing-box
+is_core_name=sing-box
+is_log_dir=$root/log
+is_shell_profile=$root/profile
+is_systemd=
+is_openrc=
+is_caddy=
+ask() { REPLY=1; }
+manage() { echo "$*" >>"$root/actions"; }
+backup_standard_managed_paths() { backup_path_before_write "$is_config_json"; }
+rm "$is_sh_dir/.stale"
+if main reinstall <<<y 2>"$root/copy-error"; then exit 1; fi
+[[ ! -e $root/actions && -f $is_core_bin ]] || exit 1
 sed '/^if .*IS_INSTALL_LIB_ONLY/,$d' install.sh >"$is_sh_dir/install.sh"
 cat >>"$is_sh_dir/install.sh" <<'MOCK'
+. "$root/paths"
 detect_install_environment() { :; }
 ensure_root_for_execution() { :; }
-check_install_state() { :; }
-execute_install() { echo entered >>"$root/entered"; return 17; }
+execute_install() {
+    local txn="$is_backup_dir/$(cat "$is_backup_dir/latest")"
+    jq -e '.operation == "uninstall"' "$txn/manifest.json" >/dev/null || exit 19
+    echo entered >>"$root/entered"
+    return 17
+}
 main "$@"
 MOCK
+cp "$is_sh_dir/install.sh" "$root/stdin-install"
+printf 'ignored\n' >"$is_sh_dir/.gitignore"
+touch "$is_sh_dir/.DS_Store"
+for unknown in .personal notes.txt; do
+    touch "$is_sh_dir/$unknown"
+    if main reinstall <<<y >"$root/out" 2>&1; then exit 1; fi
+    [[ ! -e $root/actions && -f $is_core_bin && -f $is_sh_dir/$unknown ]] || exit 1
+    rm "$is_sh_dir/$unknown"
+done
 rc=0
-get reinstall <<<y >"$root/out" || rc=$?
-[[ $rc == 17 && -e $root/uninstalled && -s $root/entered ]]
+main reinstall <<<y >"$root/out" || rc=$?
+[[ $rc == 17 && -e $root/actions && -s $root/entered && ! -e $is_sh_dir ]] || exit 1
+txn=$(rollback_latest_dir)
+rollback_validate_manifest "$txn/manifest.json"
+rollback_preflight_backup_files "$txn" "$txn/manifest.json"
+for file in .gitignore .DS_Store; do
+    rel=$(jq -er --arg path "$is_sh_dir/$file" '.files[] | select(.path==$path) | .backup_path' "$txn/manifest.json")
+    [[ -f $txn/$rel ]] || exit 1
+done
 rc=0
-bash -s -- --yes <<<"$(cat "$is_sh_dir/install.sh")" >"$root/out" || rc=$?
-[[ $rc == 17 && $(wc -l <"$root/entered") -eq 2 ]]
-echo '[PASS] script-only transaction, rollback and reinstall'
+bash -s -- --yes <<<"$(cat "$root/stdin-install")" >"$root/out" || rc=$?
+[[ $rc == 17 && $(wc -l <"$root/entered") -eq 2 ]] || exit 1
+mkdir "$root/source/tests"
+touch "$root/source/.gitignore" "$root/source/.DS_Store"
+run_case 0 local-full -l --yes
+for f in LICENSE README.md install.sh sing-box.sh src/core.sh; do
+    cmp "$root/source/$f" "$is_sh_dir/$f"
+done
+for f in tests .gitignore .DS_Store forbidden; do
+    [[ ! -e $is_sh_dir/$f ]] || exit 1
+done
+echo '[PASS] local install, script-only transaction, rollback and reinstall'

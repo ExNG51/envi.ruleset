@@ -62,7 +62,8 @@ github_json() {
     if type -P jq >/dev/null; then
         jq -sr --arg asset "$asset" '
             if length != 1 then error("invalid response") else .[0] end |
-            if $asset != "" then .assets[] | select(.name == $asset) | .digest
+            if $asset != "" then
+                .assets[] | select(.name == $asset) | .digest | strings | select(test("\\Asha256:[0-9a-f]{64}\\z"))
             elif type == "array" then length, (.[] |
                 select(.draft == false and .prerelease == false) |
                 .tag_name | strings | select(test("^sing-box-v[0-9]+(\\.[0-9]+)+\\z")))
@@ -175,6 +176,24 @@ get_latest_version() {
     unset name url
 }
 
+stage_script_release() {
+    local stage=$1 tag=$2 f digest is_dont_auto_exit=1
+    local archive=$tmpdir/sh.tar.gz
+    digest=$(get_github_asset_digest "$is_sh_repo" "$tag" code.tar.gz) || return 1
+    download_to_file "https://github.com/$is_sh_repo/releases/download/$tag/code.tar.gz" "$archive" || return 1
+    verify_sha256 "$archive" "$digest" || return 1
+    mkdir "$stage" && tar zxf "$archive" -C "$stage" || return 1
+    [[ -d $stage/src && ! -L $stage/src ]] || return 1
+    for f in LICENSE README.md install.sh sing-box.sh src/{backup,bbr,caddy,cert,core,dns,download,firewall,help,import,init,log,systemd,tuic,tuic_port_hopping,version}.sh; do
+        [[ -f $stage/$f && -s $stage/$f && ! -L $stage/$f ]] || return 1
+    done
+    for f in "$stage/sing-box.sh" "$stage/install.sh" "$stage"/src/*.sh; do
+        bash -n "$f" || return 1
+    done
+    [[ $(awk -F= '/^is_sh_ver=/ {print $2}' "$stage/sing-box.sh") == "${tag#"$is_sh_tag_prefix"}" ]] || return 1
+    chmod +x "$stage/sing-box.sh"
+}
+
 download() {
     latest_ver=${2:-}
     if [[ ! $latest_ver && $1 == core ]]; then
@@ -186,7 +205,8 @@ download() {
     elif [[ ! $latest_ver ]]; then
         get_latest_version "$1"
     fi
-    tmpdir=$(make_tmpdir)
+    local tmpdir
+    tmpdir=$(make_tmpdir) || return 1
     expected_sha256=
     case $1 in
     core)
@@ -205,16 +225,25 @@ download() {
         safe_chmod_path +x "$is_core_bin"
         ;;
     sh)
-        name="$is_core_name 脚本"
-        latest_ver=$(sh_release_tag "$latest_ver") || err "无效的脚本版本."
-        asset=code.tar.gz
-        tmpfile=$tmpdir/sh.tar.gz
-        link="https://github.com/${is_sh_repo}/releases/download/${latest_ver}/${asset}"
-        expected_sha256=$(get_github_asset_digest "$is_sh_repo" "$latest_ver" "$asset") || err "无法获取 $asset 的有效 SHA256 digest."
-        download_file
-        backup_path_before_write "$is_sh_dir"
-        tar zxf "$tmpfile" -C "$is_sh_dir"
-        safe_chmod_path +x "$is_sh_dir/$is_core.sh" "$is_sh_bin" "${is_sh_bin/$is_core/sb}"
+        local stage=$tmpdir/staged-sh sb_bin=${is_sh_bin/$is_core/sb} tag rc=0
+        # 解压和验证全部成功后才快照、替换。生产目录内不再执行 chmod。
+        [[ $is_core_dir == /*/sing-box && $is_sh_dir == "$is_core_dir/sh" &&
+            -d $is_sh_dir && ! -L $is_sh_dir && ! -d $is_sh_bin && ! -d $sb_bin ]] &&
+            tag=$(sh_release_tag "$latest_ver") &&
+            stage_script_release "$stage" "$tag" &&
+            backup_path_before_write "$is_sh_dir" &&
+            backup_path_before_write "$is_sh_bin" &&
+            backup_path_before_write "$sb_bin" &&
+            write_backup_transaction_manifest "$IS_BACKUP_TXN_DIR" &&
+            rollback_validate_manifest "$IS_BACKUP_TXN_DIR/manifest.json" &&
+            rollback_preflight_backup_files "$IS_BACKUP_TXN_DIR" "$IS_BACKUP_TXN_DIR/manifest.json" &&
+            command rm -rf -- "$is_sh_dir"/* "$is_sh_dir"/.[!.]* "$is_sh_dir"/..?* &&
+            cp -a "$stage"/{LICENSE,README.md,install.sh,sing-box.sh,src} "$is_sh_dir/" &&
+            safe_link_file "$is_sh_dir/$is_core.sh" "$is_sh_bin" &&
+            safe_link_file "$is_sh_dir/$is_core.sh" "$sb_bin" || rc=1
+        command rm -rf -- "$tmpdir" || rc=1
+        unset latest_ver expected_sha256
+        return "$rc"
         ;;
     caddy)
         name="Caddy"

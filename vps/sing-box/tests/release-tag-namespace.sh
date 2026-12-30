@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -eo pipefail
-cd "$(dirname "$0")/.."
+. "$(dirname "$0")/lib/repo_paths.sh"
+cd "$SING_BOX_ROOT"
 tmpdir=$(mktemp -d)
 testdir=$tmpdir
 trap 'rm -rf "$tmpdir"' EXIT
@@ -45,8 +46,8 @@ check_parser() {
         printf '{"assets":[{"name":"other","digest":"%s"},{"digest":"%s","author":{"name":"other"},"name":"code.tar.gz"}]}' "$digest" "$test_digest" >"$2"
     }
     test_digest=$digest
-    [[ $(get_github_asset_digest "$is_sh_repo" sing-box-v1.36 code.tar.gz) == "$digest" ]]
-    for test_digest in "$digest"x "${digest%?}" "${digest%?}A" null; do
+    [[ $(get_github_asset_digest "$is_sh_repo" sing-box-v1.36 code.tar.gz) == "$digest" ]] || exit 1
+    for test_digest in "$digest"x "${digest%?}" "${digest%?}A" "$digest"'\n' null; do
         if get_github_asset_digest repo tag code.tar.gz; then exit 1; fi
     done
     unset -f type || true
@@ -57,6 +58,17 @@ for file in install.sh src/download.sh; do
     done
 done
 _wget() { mock_wget "$@"; }
+
+# 直接执行工作流的已发布分支，确保 jq 在命令替换吞掉换行前拒绝无效摘要。
+awk '/^            is_draft=/,/^            fi$/' "$WORKFLOW_FILE" >"$testdir/metadata"
+check_workflow() {
+    printf '{"draft":false,"prerelease":false,"assets":[{"name":"code.tar.gz","digest":"%s"}]}' "$1" >"$testdir/response"
+    resp_file="$testdir/response" GITHUB_OUTPUT="$testdir/output" tag=test bash -e "$testdir/metadata" >"$testdir/log" 2>&1
+}
+check_workflow "$digest"
+grep -qx 'should_release=false' "$testdir/output"
+if check_workflow "$digest"'\n'; then exit 1; fi
+grep -q 'release state is invalid' "$testdir/log"
 
 . src/core.sh
 . src/download.sh

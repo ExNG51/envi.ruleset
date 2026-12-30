@@ -471,5 +471,8 @@ fi
 load version.sh
 load backup.sh
 load core.sh
-[[ ! $args ]] && args=main
-main $args
+if (( ${#args[@]} > 0 )); then
+    main "${args[@]}"
+else
+    main
+fi
