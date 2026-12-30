@@ -40,18 +40,24 @@ case $header in
 esac
 check_header
 
-has_body=false
+has_explanation=false
+breaking_footer='^BREAKING[- ]CHANGE:[[:space:]]+[^[:space:]]'
 trailer='^([[:alnum:]-]+:|BREAKING CHANGE:|git-subtree-)'
 for ((i=1; i<${#lines[@]}; i++)); do
     line=${lines[i]}
     [[ $line =~ [^[:space:]] ]] || continue
     [[ -z ${lines[1]} ]] || reject 'Leave a blank line between the header and body.'
-    has_body=true
-    [[ $line == *://* || $line == [[:space:]]* || $line =~ $trailer ]] && continue
+    if [[ $line =~ $breaking_footer ]]; then
+        has_explanation=true
+        continue
+    fi
+    [[ $line =~ $trailer ]] && continue
+    has_explanation=true
+    [[ $line == *://* || $line == [[:space:]]* ]] && continue
     (( ${#line} <= 80 )) || warn "Body line $((i+1)) exceeds 80 characters."
 done
-if [[ -n $breaking && $has_body == false ]]; then
-    reject 'Explain the breaking change in the body or a BREAKING CHANGE: footer.'
+if [[ -n $breaking && $has_explanation == false ]]; then
+    reject 'Explain the breaking change in the body or use a nonempty BREAKING CHANGE: or BREAKING-CHANGE: footer.'
 fi
 
 (( ${#header} <= 72 )) || warn 'Header is 73–80 characters. Aim for 64 or fewer.'

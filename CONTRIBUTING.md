@@ -57,7 +57,10 @@ fix(vps): clarify the reboot prompt in vps_setup.sh
 
 ## Body 与 Footer
 
-Header 与正文之间空一行。带 `!` 必须写明破坏性影响，可用正文或 `BREAKING CHANGE:` Footer 说明。
+Header 与正文或 Footer 之间空一行。带 `!` 时必须在非空正文中说明破坏性影响，
+或使用 `BREAKING CHANGE:` / `BREAKING-CHANGE:` Footer，冒号后留空白并在同一行写明影响。
+仅写 `Refs:`、`Signed-off-by:` 等普通 Footer 或空的破坏性变更标签均不满足要求。
+若说明另起一行，该行须为非空、非 trailer 的正文。
 涉及安全边界或至少 3 个文件的复合变更，建议分行写明 Why（原因）、Risk（风险）和 Migration（迁移步骤）。
 Footer 放在末尾，用空行与正文分隔。用 `BREAKING CHANGE:` 说明不兼容变更，
 用 `Refs:` 关联问题，用 `Co-Authored-By:` 标明共同作者。
@@ -68,7 +71,8 @@ Hook 去掉 CR，截断 Git 剪刀线及后续 diff，忽略以 `#` 开头的行
 
 - **豁免** 首行以 `Merge `、`Revert "`、`fixup! `、`squash! `、`amend! ` 开头的 Git 原生消息。
 - **拒绝** 消息或首行为空、首行含非 ASCII、格式或枚举非法、首行以句号或空白结尾、首行超过 80 字符、
-  非空正文前第二行未留空，或带 `!` 却无非空正文或 Footer。
+  正文或 Footer 前第二行未留空，或带 `!` 却既无非空说明正文，也无带说明的
+  `BREAKING CHANGE:` / `BREAKING-CHANGE:` Footer。
 - **警告** 首行 73–80 字符、subject 首词命中非祈使态词表（如 `added`、`fixes`、`updating`，忽略大小写），
   或正文叙述行超过 80 字符。正文跳过含 `://` 的行、缩进行和 trailer 行（含 `git-subtree-` 前缀）。
   警告不阻断提交。英文表达、祈使语气和变更说明是否充分仍需人工检查。
