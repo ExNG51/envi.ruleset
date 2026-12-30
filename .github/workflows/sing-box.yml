@@ -32,7 +32,7 @@ jobs:
         working-directory: vps/sing-box
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: bash syntax checks
         run: |
           bash -n sing-box.sh
@@ -111,7 +111,7 @@ jobs:
         working-directory: vps/sing-box
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: get ver and verify release state
@@ -182,7 +182,7 @@ jobs:
         run: tar zcvf code.tar.gz LICENSE README.md install.sh sing-box.sh src
       - name: release
         if: steps.meta.outputs.should_release == 'true'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: vps/sing-box/code.tar.gz
           tag_name: ${{ env.release_tag }}
