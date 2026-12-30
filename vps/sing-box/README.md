@@ -1,5 +1,12 @@
 # sing-box 管理脚本
 
+> **修改与许可声明（GPL-3.0 第 4、5 条）**
+>
+> 本项目衍生自 [233boy/sing-box](https://github.com/233boy/sing-box)。ExNG51 自 2026-05-04 起持续修改，增加了稳定版本固定、备份与回滚、AnyTLS 证书管理和 TUIC 端口跳跃等功能。
+> 2026-12-30，ExNG51 将项目迁入 [ExNG51/envi.ruleset](https://github.com/ExNG51/envi.ruleset/tree/main/vps/sing-box) 的 `vps/sing-box/`，改用独立发布标签，增加仅脚本迁移、指定事务回滚和旧版 TUIC 实例兼容。
+>
+> 包括上述修改在内的整个管理脚本项目按 [GNU GPL 第 3 版](LICENSE) 分发，保留原有版权、许可和免责通知。再分发时请保留这些通知与随附的完整许可证。本软件不提供任何担保，包括适销性或特定用途适用性的默示担保。
+
 这是一个基于 sing-box 的安装与管理脚本 fork，主要用于个人 VPS 上的 sing-box 部署、配置管理、更新与回滚。
 
 本 fork 偏向稳定和可维护性：默认使用固定的稳定 sing-box core 版本，关键文件写入前会创建本地备份事务，并尽量在配置写入和服务重启失败时给出明确提示。
@@ -16,23 +23,42 @@
 - 针对 UFW / firewalld 的 TCP 443 放行做了基础处理
 - 针对 systemd `ProtectSystem` 环境补充 ACME data directory 可写路径处理
 
-## 安装
+## 全新安装
+
+以 root 身份下载并执行安装器。默认使用固定版本的 sing-box core。安装完成后不会自动创建任何代理协议配置。可运行 `sing-box` 或 `sb` 手动添加协议。
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/ExNG51/sing-box/main/install.sh)
+(
+    tmp_inst="$(mktemp)" || exit 1
+    trap 'rm -f "$tmp_inst"' EXIT
+    curl -fsSL https://raw.githubusercontent.com/ExNG51/envi.ruleset/main/vps/sing-box/install.sh -o "$tmp_inst" &&
+        bash "$tmp_inst"
+)
 ```
 
-安装完成后不会自动创建任何代理协议配置。请进入菜单或使用命令手动添加需要的协议。
+## 从旧仓库迁移或仅更新脚本
+
+已有安装请使用 `--update-script`。`sing-box reinstall` 会先卸载并删除配置。迁移需要 root 权限、`wget`、`tar`、`jq` 和 `sha256sum` 或 `shasum`。先预览计划，再按提示确认。
 
 ```bash
-sing-box
+(
+    tmp_inst="$(mktemp)" || exit 1
+    trap 'rm -f "$tmp_inst"' EXIT
+    curl -fsSL https://raw.githubusercontent.com/ExNG51/envi.ruleset/main/vps/sing-box/install.sh -o "$tmp_inst" &&
+        bash "$tmp_inst" --update-script --dry-run &&
+        bash "$tmp_inst" --update-script
+)
 ```
 
-或：
+安装器会校验发布包和脚本，备份并替换 `/etc/sing-box/sh/`、`/usr/local/bin/sing-box` 和 `/usr/local/bin/sb`。它保留 core、配置和 TUIC 实例，不重启服务。看到 `[OK] update-script completed` 后，核对版本与 `repo=ExNG51/envi.ruleset`，记录 `tx_id` 和备份路径。取消也可能返回退出码 0。
 
-```bash
-sb
-```
+后续可用 `sing-box update sh` 获取最高正式版。管理脚本标签采用 `sing-box-v1.36` 这样的格式。自动更新拒绝降级，指定版本可用 `sing-box update sh v1.36`。
+
+### 旧版 TUIC 端口跳跃实例
+
+曾使用独立管理脚本的 systemd 主机可另行运行 `sing-box tuic hop refresh-runtime`。该命令只刷新公共应用脚本与 systemd 模板并执行 `daemon-reload`，保留实例 `.env` 和 UFW 规则。可在执行前后比较 `/etc/tuic-port-hopping/instances/*.env` 的摘要。
+
+`sing-box tuic hop update <port>` 默认继承原范围和间隔。旧实例缺少间隔时使用 30 秒。要重新计算范围，请显式传入 `--range auto`。
 
 ## 基本使用
 
@@ -112,6 +138,14 @@ sing-box update core --latest
 /etc/sing-box/backups/
 ```
 
+要回到某次脚本更新前的状态，将 `tx_id` 替换为成功输出中的事务 ID。即使其他操作已更新 `latest` 指针，仍可定向恢复。仅含脚本和命令入口的事务回滚时跳过服务操作。
+
+```bash
+tx_id='替换为记录的事务 ID'
+sing-box rollback "$tx_id" --dry-run
+sing-box rollback "$tx_id" --yes
+```
+
 查看最近一次回滚计划：
 
 ```bash
@@ -182,6 +216,6 @@ sing-box help                 查看完整帮助
 
 ## 维护说明
 
-本仓库是个人维护 fork，目标是满足自用 VPS 场景下的稳定部署和可回滚管理。
+本子项目是个人维护的 fork，目标是满足自用 VPS 场景下的稳定部署和可回滚管理。
 
 使用前建议先阅读 `sing-box help`，并在生产环境中谨慎执行删除、更新和回滚操作。
