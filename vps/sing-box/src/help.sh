@@ -51,7 +51,7 @@ show_help() {
             "   import                                          导入 xray/v2ray 脚本配置\n"
             "管理:"
             "   un, uninstall                                   卸载"
-            "   rollback [--dry-run] [--yes]                    回滚最近一次脚本管理的写入"
+            "   rollback [tx_id] [--dry-run] [--yes]            回滚指定事务，默认最近一次"
             "   u, update [core | sh | caddy] [ver | --latest]  更新; core 默认使用 pinned stable"
             "   u, update core --core-version [ver]             使用指定 sing-box core 版本更新"
             "   U, update.sh                                    更新脚本"
@@ -75,7 +75,7 @@ show_help() {
             msg "$v"
         done
         msg "Backup: 修改关键文件前会在 $is_core_dir/backups/ 创建本地事务备份。"
-        msg "Rollback: 使用 $is_core rollback 恢复最近一次脚本管理的写入。"
+        msg "Rollback: 使用 $is_core rollback [tx_id] 恢复指定事务，默认最近一次。"
         msg "Alias: 脚本通过带标记的 alias block 管理 ${is_shell_profile:-/root/.bashrc}，修改前会进入备份事务，rollback 可恢复。"
         msg "Alias: 不会删除 alias block 外的用户自定义内容。"
         msg "Version policy: sing-box core 默认使用 pinned stable; 只有显式 --latest 才追 upstream latest。"

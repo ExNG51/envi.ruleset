@@ -2154,9 +2154,15 @@ get() {
         _green "安装 Caddy 成功.\n"
         ;;
     reinstall)
-        is_install_sh=$(cat $is_sh_dir/install.sh)
-        uninstall
-        bash <<<$is_install_sh
+        local reinstall_tmp rc=0 is_install_sh=true
+        reinstall_tmp=$(mktemp) || return 1
+        if ! cp "$is_sh_dir/install.sh" "$reinstall_tmp" || ! uninstall; then
+            rm -f "$reinstall_tmp"
+            return 1
+        fi
+        bash "$reinstall_tmp" || rc=$?
+        rm -f "$reinstall_tmp"
+        return "$rc"
         ;;
     test-run)
         if [[ $is_systemd ]]; then
@@ -2785,7 +2791,24 @@ main() {
         run_with_backup_transaction uninstall uninstall
         ;;
     rollback)
-        rollback_latest_backup ${@:2}
+        local tx_id= arg
+        local rollback_flags=()
+        for arg in "${@:2}"; do
+            case $arg in
+            --dry-run | --plan | --yes | -y) rollback_flags+=("$arg") ;;
+            *)
+                [[ ! $tx_id && $arg =~ ^[A-Za-z0-9._-]+$ && $arg != -* && $arg != . && $arg != *..* ]] ||
+                    { err "无效的 rollback 事务 ID: $arg"; return 1; }
+                tx_id=$arg
+                ;;
+            esac
+        done
+        if [[ $tx_id ]]; then
+            [[ ! -L $is_backup_dir/$tx_id ]] || { err "事务目录不能是软链."; return 1; }
+            rollback_backup_transaction_dir "$is_backup_dir/$tx_id" "${rollback_flags[@]}"
+        else
+            rollback_latest_backup "${rollback_flags[@]}"
+        fi
         ;;
     u | up | update | U | update.sh)
         is_update_name=$2

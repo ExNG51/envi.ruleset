@@ -136,6 +136,9 @@ warn() {
 }
 
 IS_DRY_RUN=false
+IS_UPDATE_SCRIPT=false
+IS_USE_LATEST_VERSION=${IS_USE_LATEST_VERSION:-false}
+IS_USER_CORE_VERSION_SPECIFIED=${IS_USER_CORE_VERSION_SPECIFIED:-false}
 IS_ASSUME_YES=false
 PLAN_ITEMS=()
 
@@ -149,6 +152,7 @@ is_log_dir=/var/log/$is_core
 is_sh_bin=/usr/local/bin/$is_core
 is_shell_profile=/root/.bashrc
 is_sh_dir=$is_core_dir/sh
+is_backup_dir=$is_core_dir/backups
 is_sh_repo=${is_sh_owner}/envi.ruleset
 is_sh_tag_prefix="sing-box-"
 is_pkg="wget tar bash ca-certificates coreutils"
@@ -175,7 +179,9 @@ is_install_script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd |
 prepare_tmpdir() {
     [[ $tmpdir ]] && return
     tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/sing-box-install.XXXXXX") || err "创建临时目录失败."
-    trap 'rm -rf "$tmpdir"' EXIT INT TERM
+    trap 'command rm -rf -- "$tmpdir"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     for i in "${tmp_var_lists[@]}"; do
         export "$i=$tmpdir/$i"
     done
@@ -233,10 +239,20 @@ ensure_root_for_execution() {
     [[ $EUID != 0 ]] && err "当前非 ${yellow}ROOT用户.${none}"
 }
 
-ensure_not_installed() {
-    [[ -f $is_sh_bin && -d $is_core_dir/bin && -d $is_sh_dir && -d $is_conf_dir ]] && {
-        err "检测到脚本已安装, 如需重装请使用${green} ${is_core} reinstall ${none}命令."
-    }
+check_install_state() {
+    local sb_bin=${is_sh_bin/$is_core/sb} path
+    local existing=()
+    for path in "$is_sh_bin" "$sb_bin" "$is_sh_dir" "$is_core_bin" "$is_conf_dir" "$is_config_json"; do
+        [[ -e $path || -L $path ]] && existing+=("$path")
+    done
+    if [[ -f $is_sh_bin && -f $sb_bin && -f $is_sh_dir/sing-box.sh && -f $is_core_bin && -d $is_conf_dir ]]; then
+        [[ $IS_UPDATE_SCRIPT == true ]] || err "已安装，请用 --update-script 无损更新。仅在清空配置重装时使用 sing-box reinstall."
+    elif (( ${#existing[@]} == 0 )); then
+        [[ $IS_UPDATE_SCRIPT != true ]] || err "尚未安装，请去掉 --update-script 执行全新安装."
+    elif [[ $IS_UPDATE_SCRIPT != true || ! -d $is_sh_dir ||
+            ( ! -f $is_sh_dir/sing-box.sh && ! -f $is_core_bin && ! -d $is_conf_dir ) ]]; then
+        err "安装不完整，请检查已有路径: ${existing[*]}"
+    fi
 }
 
 # load bash script.
@@ -283,8 +299,6 @@ load_install_version_policy() {
         . "$PWD/src/version.sh"
     else
         DEFAULT_SING_BOX_STABLE_VERSION=${DEFAULT_SING_BOX_STABLE_VERSION:-v1.13.8}
-        IS_USE_LATEST_VERSION=${IS_USE_LATEST_VERSION:-false}
-        IS_USER_CORE_VERSION_SPECIFIED=${IS_USER_CORE_VERSION_SPECIFIED:-false}
     fi
 }
 
@@ -308,8 +322,6 @@ apply_install_core_version_policy() {
         INSTALL_VERSION_POLICY_MESSAGE="Using pinned stable sing-box version: $is_core_ver"
     fi
 }
-
-load_install_version_policy
 
 # wget wrapper. TLS certificate verification is enabled by default.
 _wget() {
@@ -519,6 +531,15 @@ print_plan_section() {
 
 build_install_plan() {
     PLAN_ITEMS=()
+    if [[ $IS_UPDATE_SCRIPT == true ]]; then
+        local source="https://github.com/${is_sh_repo}/releases (sing-box-v*)"
+        [[ $local_install ]] && source=$PWD
+        add_plan_item "Downloads" "management script from $source"
+        add_plan_item "Files to write" "$is_sh_dir/"
+        add_plan_item "Files to write" "$is_sh_bin"
+        add_plan_item "Files to write" "${is_sh_bin/$is_core/sb}"
+        return 0
+    fi
 
     add_plan_item "System" "OS: ${is_os_name:-Unknown}"
     add_plan_item "System" "Arch: ${is_arch:-unknown}"
@@ -573,6 +594,14 @@ build_install_plan() {
 }
 
 print_install_plan() {
+    if [[ $IS_UPDATE_SCRIPT == true ]]; then
+        ui_print "Update Script Plan"
+        print_plan_section "Downloads"
+        print_plan_section "Files to write"
+        ui_print "Configs: untouched"
+        ui_print "Services: untouched"
+        return 0
+    fi
     ui_print "Install Plan"
     ui_blank
     print_plan_section "System"
@@ -635,12 +664,13 @@ download_or_plan_asset() {
 # show help msg
 show_help() {
     cat <<EOF
-Usage: $0 [-f xxx | -l | -p xxx | -v xxx | --latest | --dry-run | --plan | --yes | -h]
+Usage: $0 [-f xxx | -l | -p xxx | -v xxx | --latest | --update-script | --dry-run | --plan | --yes | -h]
   -f, --core-file <path>          自定义 $is_core_name 文件路径, e.g., -f /root/$is_core-linux-amd64.tar.gz
   -l, --local-install             本地获取安装脚本, 使用当前目录
   -p, --proxy <addr>              使用代理下载, e.g., -p http://127.0.0.1:2333
   -v, --core-version <ver>        自定义 $is_core_name 版本, e.g., -v v1.13.8
-      --latest                    显式使用最新 $is_core_name release; 默认使用 pinned stable ($DEFAULT_SING_BOX_STABLE_VERSION)
+      --latest                    显式使用最新 $is_core_name release; 默认使用 pinned stable (${DEFAULT_SING_BOX_STABLE_VERSION:-v1.13.8})
+      --update-script             仅更新管理脚本与命令入口，保留配置与服务状态
       --dry-run                   仅输出安装计划, 不修改系统
       --plan                      等同于 --dry-run
       --yes                       跳过安装计划确认, 适用于自动化
@@ -725,8 +755,10 @@ download() {
     [[ $link ]] && {
         msg warn "下载 ${name} > ${link}"
         if download_to_file "$link" "$tmpfile"; then
-            verify_sha256 "$tmpfile" "$digest"
+            verify_sha256 "$tmpfile" "$digest" || return 1
             mv -f "$tmpfile" "$is_ok"
+        else
+            return 1
         fi
     }
 }
@@ -817,6 +849,10 @@ pass_args() {
             IS_USER_CORE_VERSION_SPECIFIED=true
             shift 2
             ;;
+        --update-script)
+            IS_UPDATE_SCRIPT=true
+            shift
+            ;;
         --latest)
             IS_USE_LATEST_VERSION=true
             shift 1
@@ -843,6 +879,9 @@ pass_args() {
             ;;
         esac
     done
+    if [[ $IS_UPDATE_SCRIPT == true && ( $IS_USE_LATEST_VERSION == true || $IS_USER_CORE_VERSION_SPECIFIED == true || $is_core_file ) ]]; then
+        err "--update-script 与 --core-file、--core-version、--latest 互斥."
+    fi
     [[ $is_core_ver && $is_core_file ]] && {
         err "无法同时自定义 ${is_core_name} 版本和 ${is_core_name} 文件."
     }
@@ -1050,26 +1089,129 @@ execute_install() {
     exit_and_del_tmpdir ok
 }
 
+stage_script_update() {
+    local f dep
+    for dep in tar jq; do
+        type -P "$dep" >/dev/null || err "缺少依赖: $dep"
+    done
+    type -P sha256sum >/dev/null || type -P shasum >/dev/null || err "缺少 SHA256 校验工具."
+    [[ $local_install ]] || type -P wget >/dev/null || err "缺少依赖: wget"
+    prepare_tmpdir
+    local stage=$tmpdir/staged-sh
+    mkdir "$stage" || err "无法创建暂存目录."
+    if [[ $local_install ]]; then
+        cp -a LICENSE README.md install.sh sing-box.sh src "$stage/" || err "本地脚本暂存失败."
+    else
+        download sh && [[ -s $is_sh_ok ]] || err "脚本下载失败."
+        tar zxf "$is_sh_ok" -C "$stage" || err "脚本解压失败."
+    fi
+    [[ -d $stage/src && ! -L $stage/src ]] || err "无效的 src 目录."
+    for f in LICENSE README.md install.sh sing-box.sh src/{backup,bbr,caddy,cert,core,dns,download,firewall,help,import,init,log,systemd,tuic,tuic_port_hopping,version}.sh; do
+        [[ -f $stage/$f && -s $stage/$f && ! -L $stage/$f ]] || err "缺少有效的运行文件: $f"
+    done
+    for f in "$stage/sing-box.sh" "$stage/install.sh" "$stage"/src/*.sh; do
+        bash -n "$f" || err "暂存脚本语法校验失败: $f"
+    done
+    chmod +x "$stage/sing-box.sh" || err "无法设置脚本执行权限."
+    is_sh_ver=$(awk -F= '/^is_sh_ver=/ {print $2}' "$stage/sing-box.sh")
+    [[ $is_sh_ver =~ ^v[0-9]+(\.[0-9]+)+$ ]] || err "暂存脚本版本无效."
+    local repo
+    repo=$(awk -F= '/^is_sh_owner=/ { owner=$2 }
+        /^is_sh_repo=/ { sub(/\$\{is_sh_owner\}/,owner,$2); print $2 }' "$stage/src/init.sh")
+    [[ $repo == "$is_sh_repo" ]] || err "暂存脚本仓库不匹配: $repo"
+    if [[ ! $local_install && $(sh_release_tag "$is_sh_ver") != "$is_sh_latest_ver" ]]; then
+        err "脚本版本与发布标签不一致."
+    fi
+}
+
+abort_script_update() {
+    local rc=$1 orig_txn_dir=$2 manifest=$2/manifest.json
+    trap - EXIT
+    trap '' INT TERM
+    IS_UPDATE_SCRIPT_TXN_PENDING=false
+    IS_BACKUP_ACTIVE=false
+    BACKUP_TRANSACTION_DIR=
+    IS_LAST_BACKUP_TXN_DIR=$orig_txn_dir
+    ui_error "更新失败，正在恢复 $orig_txn_dir"
+    if ! IS_BACKUP_ROLLBACK_SKIP_SERVICES=true rollback_backup_transaction_dir "$orig_txn_dir" --yes; then
+        rollback_validate_manifest "$manifest" && rollback_preflight_backup_files "$orig_txn_dir" "$manifest" &&
+            rollback_apply_manifest "$orig_txn_dir" "$manifest" || {
+            printf '自动恢复失败，请手工救援：\ntxn=%q\n' "$orig_txn_dir" >&2
+            cat >&2 <<'RESCUE'
+sh_rel="$(jq -r '.files[] | select(.path == "/etc/sing-box/sh") | .backup_path' "$txn/manifest.json")"
+IS_BACKUP_ROLLBACK_SKIP_SERVICES=true bash -c '. "$1/$2/src/backup.sh"; rollback_backup_transaction_dir "$1" --yes' _ "$txn" "$sh_rel"
+RESCUE
+        }
+    fi
+    command rm -rf -- "$tmpdir"
+    case $rc in
+    130 | 143) exit "$rc" ;;
+    *) exit 1 ;;
+    esac
+}
+
+execute_script_update() {
+    local sb_bin=${is_sh_bin/$is_core/sb} target
+    [[ $is_core_dir == /*/sing-box && $is_sh_dir == "$is_core_dir/sh" && -d $is_sh_dir && ! -L $is_sh_dir ]] ||
+        err "脚本目录不安全: $is_sh_dir"
+    for target in "$is_sh_bin" "$sb_bin"; do
+        [[ ! -d $target ]] || err "命令路径不能是目录: $target"
+    done
+    stage_script_update
+    . "$tmpdir/staged-sh/src/backup.sh" || err "无法加载备份模块."
+    local IS_BACKUP_RETURN_ERRORS=true
+    IS_BACKUP_ACTIVE=false
+    init_backup_transaction update-sh || err "无法创建备份事务."
+    local -r orig_txn_dir=$IS_BACKUP_TXN_DIR
+    for target in "$is_sh_dir" "$is_sh_bin" "$sb_bin"; do
+        backup_path_before_write "$target" || err "快照失败: $target"
+    done
+    write_backup_transaction_manifest "$orig_txn_dir" &&
+        rollback_validate_manifest "$orig_txn_dir/manifest.json" &&
+        rollback_preflight_backup_files "$orig_txn_dir" "$orig_txn_dir/manifest.json" || err "快照清单写入或校验失败."
+
+    # 从首次写入到提交完成，信号和普通失败都由 EXIT 恢复同一事务。
+    local IS_UPDATE_SCRIPT_TXN_PENDING=true
+    trap 'rc=$?; if [[ $IS_UPDATE_SCRIPT_TXN_PENDING == true ]]; then abort_script_update "$rc" "$orig_txn_dir"; fi' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    command rm -rf -- "$is_sh_dir"/* "$is_sh_dir"/.[!.]* "$is_sh_dir"/..?* || exit 1
+    cp -a "$tmpdir/staged-sh/." "$is_sh_dir/" || exit 1
+    safe_link_file "$is_sh_dir/$is_core.sh" "$is_sh_bin" || exit 1
+    safe_link_file "$is_sh_dir/$is_core.sh" "$sb_bin" || exit 1
+    finalize_backup_transaction || exit 1
+    IS_UPDATE_SCRIPT_TXN_PENDING=false
+    trap 'command rm -rf -- "$tmpdir"' EXIT
+    printf '[OK] update-script completed ver=%s repo=%s tx_id=%s path=%s\n' \
+        "$is_sh_ver" "$is_sh_repo" "${orig_txn_dir##*/}" "$orig_txn_dir"
+}
+
 # main
 main() {
-    # check parameters
     [[ $# -gt 0 ]] && pass_args "$@"
 
-    apply_install_core_version_policy
-    detect_install_environment
+    if [[ $IS_UPDATE_SCRIPT != true ]]; then
+        load_install_version_policy
+        apply_install_core_version_policy
+        detect_install_environment
+        show_install_header
+    fi
     build_install_plan
-
-    show_install_header
     print_install_plan
 
     [[ $IS_DRY_RUN == true ]] && exit_and_del_tmpdir ok
 
     confirm_install_plan
     ensure_root_for_execution
-    ensure_not_installed
+    check_install_state
+    if [[ $IS_UPDATE_SCRIPT == true ]]; then
+        execute_script_update
+        return
+    fi
     prepare_tmpdir
     execute_install
 }
 
-# start.
-main "$@"
+if [[ ${IS_INSTALL_LIB_ONLY:-false} != true ]]; then
+    main "$@"
+fi

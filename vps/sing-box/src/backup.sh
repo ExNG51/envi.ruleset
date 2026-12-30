@@ -30,7 +30,7 @@ backup_ui_warn() {
 }
 
 backup_die() {
-    if type err >/dev/null 2>&1; then
+    if [[ ${IS_BACKUP_RETURN_ERRORS:-false} != true ]] && type err >/dev/null 2>&1; then
         err "$*"
     else
         printf 'ERROR: %s\n' "$*" >&2
@@ -96,19 +96,20 @@ backup_path_recorded() {
 }
 
 backup_relative_path() {
-    local path=$1
+    local path=$1 conf_dir=${is_conf_dir:-${is_core_dir:-/etc/sing-box}/conf}
+    if [[ -n ${is_caddy_conf:-} && $path == "$is_caddy_conf"/* ]]; then
+        printf 'caddy-conf/%s' "${path#"$is_caddy_conf"/}"
+        return
+    fi
     case $path in
     "${is_config_json:-}" | "${is_core_dir:-}"/config.json)
         printf 'config.json'
         ;;
-    "${is_conf_dir:-}"/*)
-        printf 'conf/%s' "${path#"${is_conf_dir:-}"/}"
+    "$conf_dir"/*)
+        printf 'conf/%s' "${path#"$conf_dir"/}"
         ;;
     "${is_caddyfile:-}")
         printf 'Caddyfile'
-        ;;
-    "${is_caddy_conf:-}"/*)
-        printf 'caddy-conf/%s' "${path#"${is_caddy_conf:-}"/}"
         ;;
     "${is_core_bin:-}")
         printf 'bin/%s' "$(basename "$path")"
@@ -174,9 +175,9 @@ init_backup_transaction() {
         backup_die "无法创建备份目录: $is_backup_dir"
         return 1
     }
-    if [[ -e $is_backup_dir/$candidate ]]; then
-        candidate="${candidate}_$$"
-    fi
+    while [[ -e $is_backup_dir/$candidate ]]; do
+        candidate="${candidate}_$RANDOM"
+    done
 
     IS_BACKUP_OPERATION=$operation
     IS_BACKUP_TXN_ID=$candidate
@@ -185,7 +186,7 @@ init_backup_transaction() {
     IS_BACKUP_CREATED_AT=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
     IS_BACKUP_RECORDED_PATHS=$'\n'
     IS_BACKUP_MANIFEST_FILES=()
-    mkdir -p "$IS_BACKUP_TXN_DIR" || {
+    mkdir "$IS_BACKUP_TXN_DIR" || {
         backup_die "无法创建备份事务目录: $IS_BACKUP_TXN_DIR"
         return 1
     }
@@ -866,7 +867,19 @@ rollback_confirm() {
 rollback_manifest_touches() {
     local manifest=$1
     local pattern=$2
-    jq -e --arg pattern "$pattern" '.files[].path | test($pattern)' "$manifest" >/dev/null 2>&1
+    jq -e --arg pattern "$pattern" 'any(.files[]; (.path // "") | test($pattern))' "$manifest" >/dev/null 2>&1
+}
+
+rollback_manifest_is_script_only() {
+    local core_name=${is_core:-sing-box}
+    local core_dir=${is_core_dir:-/etc/${core_name}}
+    local sh_dir=${is_sh_dir:-${core_dir}/sh}
+    local sh_bin=${is_sh_bin:-/usr/local/bin/${core_name}}
+    local sb_bin=${sh_bin/${core_name}/sb}
+    jq -e --arg sh_dir "$sh_dir" --arg sh_bin "$sh_bin" --arg sb_bin "$sb_bin" '
+        (.files | length > 0) and all(.files[]; (.path // "") as $p |
+        ($p == $sh_dir or ($p | startswith($sh_dir + "/")) or $p == $sh_bin or $p == $sb_bin))
+    ' "$1" >/dev/null
 }
 
 rollback_service_action() {
@@ -964,15 +977,20 @@ rollback_backup_transaction_dir() {
     [[ $dry_run == true ]] && return 0
     [[ $assume_yes == true ]] || rollback_confirm || return 1
 
-    rollback_manifest_touches "$manifest" 'sing-box|/conf/|config\.json' && rollback_service_action stop "${is_core:-sing-box}"
-    rollback_manifest_touches "$manifest" 'caddy|Caddyfile' && rollback_service_action stop caddy
-
+    local script_only=false
+    rollback_manifest_is_script_only "$manifest" && script_only=true
+    if [[ $script_only != true ]]; then
+        rollback_manifest_touches "$manifest" 'sing-box|/conf/|config\.json' && rollback_service_action stop "${is_core:-sing-box}"
+        rollback_manifest_touches "$manifest" 'caddy|Caddyfile' && rollback_service_action stop caddy
+    fi
     rollback_prepare_pre_backup "$manifest" || return 1
     rollback_apply_manifest "$txn_dir" "$manifest" || return 1
 
-    rollback_service_action daemon-reload "${is_core:-sing-box}"
-    rollback_manifest_touches "$manifest" 'sing-box|/conf/|config\.json' && rollback_service_action restart "${is_core:-sing-box}"
-    rollback_manifest_touches "$manifest" 'caddy|Caddyfile' && rollback_service_action restart caddy
+    if [[ $script_only != true ]]; then
+        rollback_service_action daemon-reload "${is_core:-sing-box}"
+        rollback_manifest_touches "$manifest" 'sing-box|/conf/|config\.json' && rollback_service_action restart "${is_core:-sing-box}"
+        rollback_manifest_touches "$manifest" 'caddy|Caddyfile' && rollback_service_action restart caddy
+    fi
     printf 'Rollback complete.\n'
 }
 
