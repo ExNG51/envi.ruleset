@@ -143,10 +143,16 @@ cat >"$tmp/mock/nft" <<'MOCK'
 case $fault in
 nft-empty) exit 1 ;;
 nft-denied) echo 'Operation not permitted' >&2; exit 1 ;;
+nft-cache) echo 'netlink: Error: cache initialization failed: No such file or directory' >&2; exit 1 ;;
+nft-mixed) printf 'Error: No such file or directory\n%s\nOperation not permitted\n' "$*" >&2; exit 1 ;;
+nft-other) echo 'table inet tuic_hopping_4430 does not exist' >&2; exit 1 ;;
 esac
-if [[ $* == 'list table inet tuic_hopping_443' ]]; then echo 'No such file or directory' >&2; exit 1; fi
+if [[ $* == 'list table inet tuic_hopping_443' ]]; then
+    printf 'Error: No such file or directory\n%s\n                ^^^^^^^^^^^^^^^^\n' "$*" >&2
+    exit 1
+fi
 [[ $* == 'list table inet tuic_hopping_10443' ]] || exit 21
-if [[ -f $root/table ]]; then echo 'table does not exist' >&2; exit 1; fi
+if [[ $fault == residual || -f $root/table ]]; then echo 'table inet tuic_hopping_10443 does not exist' >&2; exit 1; fi
 if [[ -f $root/rules ]]; then port=9999; else port=10443; fi
 echo "table inet tuic_hopping_10443 { chain prerouting { udp dport 52100-52500 redirect to :$port } }"
 MOCK
@@ -159,8 +165,13 @@ MOCK
 cat >"$tmp/mock/wget" <<'MOCK'
 #!/usr/bin/env bash
 if [[ $1 == --help ]]; then
-    if [[ $fault == busybox ]]; then echo 'BusyBox wget -q -O FILE' >&2; exit 1; fi
-    echo '--https-only --no-hsts'
+    case $fault in
+    busybox) echo 'BusyBox wget -q -O FILE' >&2; exit 1 ;;
+    wget-busybox) echo 'BusyBox wget --https-only --ca-certificate=FILE' ;;
+    wget-no-ca) echo '--https-only' ;;
+    wget-no-https) echo '--ca-certificate=FILE' ;;
+    *) echo '--ca-certificate=FILE --https-only --no-hsts' ;;
+    esac
     exit 0
 fi
 echo "$https_proxy $*" >"$tmp/download"
@@ -194,6 +205,8 @@ CORE
     echo 42 >"$root/pid"
     printf '%s\0run\0' "$is_core_bin" >"$proc_dir/42/cmdline"
     echo '42 (sing ) box) S 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 123' >"$proc_dir/42/stat"
+    mkdir "$proc_dir/self"
+    cp "$proc_dir/42/stat" "$proc_dir/self/stat"
 }
 
 legacy_tuic() {
@@ -271,21 +284,26 @@ contains '缺少唯一的 [OK]'
 diff -r "$tmp/before" "$root"
 cp "$tmp/installer" "$tmp/payload"
 url=https://raw.githubusercontent.com/ExNG51/envi.ruleset/main/vps/sing-box/install.sh
-for downloader in curl wget busybox; do
+for downloader in curl wget; do
     check_run 0 "$downloader" --plan -p http://localhost:8888 --insecure-download
     case $downloader in
     curl) grep -Fxq -- "-q -fsSL --proto =https --tlsv1.2 --proxy http://localhost:8888 $url" "$tmp/download" ;;
     wget) grep -Fxq -- "http://localhost:8888 -qO- --https-only --no-hsts $url" "$tmp/download" ;;
-    busybox) grep -Fxq -- "http://localhost:8888 -qO- $url" "$tmp/download" ;;
     esac
     [[ $(<"$tmp/args") == '--update-script --dry-run --proxy http://localhost:8888 --insecure-download' ]]
+done
+rm "$tmp/download"
+for fault in busybox wget-busybox wget-no-ca wget-no-https; do
+    check_run 1 "$fault" --plan --insecure-download
+    contains '请安装 curl 或完整版 wget，或使用 --install-script <local_path>'
+    [[ ! -e $tmp/download ]]
 done
 for fault in curl-ca wget-ca; do
     check_run 1 "$fault" --yes --insecure-download
     contains '--install-script <local_path>'
 done
 
-for fault in unknown empty-unit unit-error no-nft nft-empty nft-denied; do
+for fault in unknown empty-unit unit-error no-nft nft-empty nft-denied nft-cache nft-mixed nft-other; do
     check_run 1 "$fault" --yes "${local_args[@]}"
     contains '无法读取 TUIC 快照'
     [[ ! -d $is_backup_dir ]]
@@ -360,6 +378,11 @@ if service_snapshot; then exit 1; fi
 rm "$pidfile"
 [[ $(service_snapshot) == 'stopped pid=0 starttime_ticks=-' ]]
 mv "$proc_dir" "$root/hidden-proc"
+if service_snapshot; then exit 1; fi
+mkdir "$proc_dir"
+if service_snapshot; then exit 1; fi
+mkdir "$proc_dir/self"
+: >"$proc_dir/self/stat"
 if service_snapshot; then exit 1; fi
 
 host systemctl-only

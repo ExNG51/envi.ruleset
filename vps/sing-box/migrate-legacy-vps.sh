@@ -69,9 +69,10 @@ prepare_installer() {
         [[ $proxy ]] && options+=(--proxy "$proxy")
         curl "${options[@]}" "$url" >"$tmp_inst" || fail "$download_error"
     else
-        options=(-qO-)
         help=$(wget --help 2>&1) || :
-        [[ $help == *--https-only* ]] && options+=(--https-only)
+        [[ $help != *BusyBox* && $help == *--ca-certificate* && $help == *--https-only* ]] ||
+            fail '无法确认 wget 支持 TLS 校验，请安装 curl 或完整版 wget，或使用 --install-script <local_path>'
+        options=(-qO- --https-only)
         [[ $help == *--no-hsts* ]] && options+=(--no-hsts)
         [[ $help == *--no-config* ]] && options+=(--no-config)
         (if [[ $proxy ]]; then export https_proxy="$proxy"; fi
@@ -116,6 +117,7 @@ matches_worker() {
 worker_pid() {
     local path pid
     [[ -d $proc_dir && -r $proc_dir && -x $proc_dir ]] || return 1
+    [[ -r $proc_dir/self/stat && -n $(<"$proc_dir/self/stat") ]] || return 1
     for path in "$proc_dir"/[0-9]*/cmdline; do
         if matches_worker "$path"; then
             pid=${path%/*}
@@ -203,10 +205,11 @@ tuic_table_state() {
         printf 'sha256:%s\n' "$digest"
     else
         error=$(<"$work/err")
-        case $error in
-        *'No such file or directory'* | *'does not exist'*) printf 'absent\n' ;;
-        *) printf '无法读取 nft 表 %s: %s\n' "$table" "$error" >&2; return 1 ;;
-        esac
+        error=${error#Error: }
+        local missing="^No such file or directory[[:space:]]+list table inet $table([[:space:]]+\\^+)?$"
+        [[ $error =~ $missing || $error == "table inet $table does not exist" || $error == "table $table does not exist" ]] ||
+            { printf '无法读取 nft 表 %s: %s\n' "$table" "$error" >&2; return 1; }
+        printf 'absent\n'
     fi
 }
 
