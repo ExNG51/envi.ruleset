@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# shellcheck source=tests/lib/repo_paths.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/repo_paths.sh" || exit 1
+cd "$SING_BOX_ROOT" || exit 1
+
 fail() {
     printf '[FAIL] %s\n' "$1" >&2
     exit 1
@@ -56,13 +60,13 @@ assert_match 'After installation, no proxy protocol is created automatically|安
 assert_match '\[ -t 0 \].*\[ -t 1 \]' install.sh \
     'post-install menu entry must be gated on interactive stdin/stdout'
 
-assert_match 'run: bash tests/install-no-auto-reality.sh' .github/workflows/release.yml \
+assert_match 'run: bash tests/install-no-auto-reality.sh' "$WORKFLOW_FILE" \
     'release workflow must run no-auto-reality checks before packaging'
 
 awk '
     /run: bash tests\/install-no-auto-reality\.sh/ { check_line = NR }
     /- name: tar/ { tar_line = NR }
     END { exit !(check_line && tar_line && check_line < tar_line) }
-' .github/workflows/release.yml || fail 'release workflow no-auto-reality checks must run before the tar step'
+' "$WORKFLOW_FILE" || fail 'release workflow no-auto-reality checks must run before the tar step'
 
 printf '[PASS] install no-auto-reality checks\n'

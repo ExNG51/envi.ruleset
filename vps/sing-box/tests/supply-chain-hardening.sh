@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# shellcheck source=tests/lib/repo_paths.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/repo_paths.sh" || exit 1
+cd "$SING_BOX_ROOT" || exit 1
+
 fail() {
     printf '[FAIL] %s\n' "$1" >&2
     exit 1
@@ -54,11 +58,11 @@ assert_match 'get_github_asset_digest' src/download.sh 'src/download.sh must rea
 
 assert_match 'insecure_download' install.sh 'install.sh must keep insecure download behind an explicit opt-in flag'
 
-assert_match 'run: bash tests/supply-chain-hardening.sh' .github/workflows/release.yml 'release workflow must run hardening checks before packaging'
+assert_match 'run: bash tests/supply-chain-hardening.sh' "$WORKFLOW_FILE" 'release workflow must run hardening checks before packaging'
 awk '
     /run: bash tests\/supply-chain-hardening\.sh/ { check_line = NR }
     /- name: tar/ { tar_line = NR }
     END { exit !(check_line && tar_line && check_line < tar_line) }
-' .github/workflows/release.yml || fail 'release workflow hardening checks must run before the tar step'
+' "$WORKFLOW_FILE" || fail 'release workflow hardening checks must run before the tar step'
 
 printf '[PASS] supply-chain hardening checks\n'

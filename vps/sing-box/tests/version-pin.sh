@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# shellcheck source=tests/lib/repo_paths.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/repo_paths.sh" || exit 1
+
 fail() {
     printf '[FAIL] %s\n' "$1" >&2
     exit 1
@@ -16,7 +19,7 @@ assert_contains() {
     }
 }
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT=$SING_BOX_ROOT
 TMP_ROOT="$(mktemp -d)"
 trap 'rm -rf "$TMP_ROOT"' EXIT
 
@@ -68,11 +71,11 @@ assert_contains "$TMP_ROOT/install-help.out" "pinned stable" 'install help must 
 assert_contains "$REPO_ROOT/src/help.sh" "rollback" 'runtime help must mention rollback command'
 assert_contains "$REPO_ROOT/src/help.sh" "--latest" 'runtime help must mention --latest for core update'
 assert_contains "$REPO_ROOT/src/help.sh" "pinned stable" 'runtime help must mention stable pin policy'
-assert_contains "$REPO_ROOT/.github/workflows/release.yml" "run: bash tests/version-pin.sh" 'release workflow must run version pin checks'
+assert_contains "$WORKFLOW_FILE" "run: bash tests/version-pin.sh" 'release workflow must run version pin checks'
 awk '
     /run: bash tests\/version-pin\.sh/ { check_line = NR }
     /- name: tar/ { tar_line = NR }
     END { exit !(check_line && tar_line && check_line < tar_line) }
-' "$REPO_ROOT/.github/workflows/release.yml" || fail 'release workflow version pin checks must run before the tar step'
+' "$WORKFLOW_FILE" || fail 'release workflow version pin checks must run before the tar step'
 
 printf '[PASS] version pin checks\n'

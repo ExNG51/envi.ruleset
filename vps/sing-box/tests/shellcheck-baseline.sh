@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
+# shellcheck source=tests/lib/repo_paths.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/repo_paths.sh" || exit 1
+cd "$SING_BOX_ROOT" || exit 1
+
 # P2-03/P3-03: shellcheck is wired into CI (informational) and the real
 # static errors (SC2148 shebang, SC1007 empty-assignment) are fixed.
 
@@ -9,11 +13,11 @@ fail() {
     exit 1
 }
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT=$SING_BOX_ROOT
 
 # CI must include a shellcheck step
-grep -q 'shellcheck -x' "$REPO_ROOT/.github/workflows/release.yml" || \
-    fail "release.yml must include a shellcheck -x step"
+grep -q 'shellcheck -x' "$WORKFLOW_FILE" || \
+    fail "sing-box.yml must include a shellcheck -x step"
 
 # help.sh must have a shebang (SC2148 fix)
 head -1 "$REPO_ROOT/src/help.sh" | grep -q '^#!/bin/bash' || \

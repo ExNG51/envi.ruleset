@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# shellcheck source=tests/lib/repo_paths.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/repo_paths.sh" || exit 1
+cd "$SING_BOX_ROOT" || exit 1
+
 fail() {
     printf '[FAIL] %s\n' "$1" >&2
     exit 1
@@ -47,9 +51,9 @@ assert_match 'is_main_anytls_acme' src/core.sh \
     'AnyTLS certificate menu path must enter the same validation path as explicit args'
 assert_match "is_ask_set == 'is_anytls_domain'" src/core.sh \
     'AnyTLS domain prompt must validate domain input'
-assert_match 'run: bash tests/anytls-menu-certificate\.sh' .github/workflows/release.yml \
+assert_match 'run: bash tests/anytls-menu-certificate\.sh' "$WORKFLOW_FILE" \
     'release workflow must run AnyTLS menu certificate checks before packaging'
-assert_order 'run: bash tests/anytls-menu-certificate\.sh' '- name: tar' .github/workflows/release.yml \
+assert_order 'run: bash tests/anytls-menu-certificate\.sh' '- name: tar' "$WORKFLOW_FILE" \
     'release workflow AnyTLS menu checks must run before the tar step'
 
 printf '[PASS] AnyTLS menu certificate checks\n'

@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-WORKFLOW="$REPO_ROOT/.github/workflows/release.yml"
+# shellcheck source=tests/lib/repo_paths.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/repo_paths.sh" || exit 1
+
+REPO_ROOT=$SING_BOX_ROOT
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
@@ -14,7 +16,7 @@ fail() {
 assert_workflow_contains() {
     local pattern="$1"
     local description="$2"
-    if ! grep -Eq "$pattern" "$WORKFLOW"; then
+    if ! grep -Eq "$pattern" "$WORKFLOW_FILE"; then
         fail "$description"
     fi
 }
@@ -22,7 +24,7 @@ assert_workflow_contains() {
 assert_workflow_not_contains() {
     local pattern="$1"
     local description="$2"
-    if grep -Eq "$pattern" "$WORKFLOW"; then
+    if grep -Eq "$pattern" "$WORKFLOW_FILE"; then
         fail "$description"
     fi
 }
@@ -48,7 +50,7 @@ awk '
     /run: bash tests\/release-package-scope\.sh/ { check_line = NR }
     /- name: tar/ { tar_line = NR }
     END { exit !(check_line && tar_line && check_line < tar_line) }
-' "$WORKFLOW" || fail 'release package scope checks must run before the tar step'
+' "$WORKFLOW_FILE" || fail 'release package scope checks must run before the tar step'
 
 assert_workflow_not_contains 'tar zcvf code\.tar\.gz \./\*' 'release workflow must not package every root-level path'
 assert_workflow_contains 'tar zcvf code\.tar\.gz LICENSE README\.md install\.sh sing-box\.sh src' 'release workflow must package only audited runtime files'

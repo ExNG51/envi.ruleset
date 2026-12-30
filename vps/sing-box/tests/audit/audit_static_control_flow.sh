@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=tests/lib/repo_paths.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../lib/repo_paths.sh" || exit 1
+
+REPO_ROOT=$SING_BOX_ROOT
 AUDIT_DIR="$REPO_ROOT/.audit-tmp"
 LOG="$AUDIT_DIR/static-control-flow.log"
 SNAPSHOT="$AUDIT_DIR/repository-snapshot.txt"
@@ -54,7 +57,7 @@ workflow_check_before_tar() {
         $0 ~ pattern { check_line = NR }
         /- name: tar/ { tar_line = NR }
         END { exit !(check_line && tar_line && check_line < tar_line) }
-    ' "$REPO_ROOT/.github/workflows/release.yml"
+    ' "$WORKFLOW_FILE"
 }
 
 version_policy_simulation() {
@@ -137,7 +140,7 @@ check "latest and core-version conflict exists" assert_grep 'Cannot use --latest
 check "version policy function simulation" version_policy_simulation || true
 
 grep -RInE -- '\brm[[:space:]]+-(rf|fr|f|r)\b|cp[[:space:]]+-(rf|fr|f|a|af)\b|sed[[:space:]]+-i\b|mkdir[[:space:]]+-p\b|ln[[:space:]]+-s[f]?' install.sh src tests >"$DANGEROUS_RAW" 2>&1 || true
-grep -RInE -- '(^|[^#])\b(cat|printf|echo)\b.*>|>\s*\$|>\s*/|>>\s*\$|>>\s*/|\brm\b|\bcp\b|\bmv\b|\bsed -i\b|\bmkdir -p\b|\bln -sf\b|\bchmod\b' install.sh src tests .github/workflows/release.yml >"$DIRECT_WRITES_RAW" 2>&1 || true
+grep -RInE -- '(^|[^#])\b(cat|printf|echo)\b.*>|>\s*\$|>\s*/|>>\s*\$|>>\s*/|\brm\b|\bcp\b|\bmv\b|\bsed -i\b|\bmkdir -p\b|\bln -sf\b|\bchmod\b' install.sh src tests "$WORKFLOW_FILE" >"$DIRECT_WRITES_RAW" 2>&1 || true
 
 check "existing no-auto-reality test" bash tests/install-no-auto-reality.sh || true
 check "existing supply-chain hardening test" bash tests/supply-chain-hardening.sh || true

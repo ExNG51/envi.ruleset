@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# shellcheck source=tests/lib/repo_paths.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/repo_paths.sh" || exit 1
+
 fail() {
     printf '[FAIL] %s\n' "$1" >&2
     exit 1
@@ -48,7 +51,7 @@ assert_not_exists() {
     [[ ! -e $1 && ! -L $1 ]] || fail "$2"
 }
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT=$SING_BOX_ROOT
 TEST_ROOT="$(mktemp -d)"
 trap 'rm -rf "$TEST_ROOT"' EXIT
 
@@ -149,7 +152,7 @@ assert_shell_alias_management() {
     latest_id="$(cat "$is_backup_dir/latest")"
     manifest="$is_backup_dir/$latest_id/manifest.json"
     assert_file_contains "$manifest" "\"path\":\"$profile\"" 'alias rollback manifest must include shell profile path'
-    rollback_latest_backup --yes >/tmp/backup-rollback-alias.out
+    rollback_latest_backup --yes >"$TEST_ROOT/backup-rollback-alias.out"
     assert_file_contains "$profile" 'export ORIGINAL_ALIAS_STATE=1' 'rollback must restore shell profile content before alias update'
     assert_file_not_contains "$profile" '# >>> sing-box script aliases >>>' 'rollback must remove alias block created after backup'
 
@@ -170,7 +173,7 @@ assert_legacy_helpers_route_through_safe_ops() {
 
     mkdir -p "$(dirname "$unsafe_path")"
     printf 'do not remove\n' >"$unsafe_path"
-    if _rm "$unsafe_path" >/tmp/backup-rollback-helper-rm.out 2>&1; then
+    if _rm "$unsafe_path" >"$TEST_ROOT/backup-rollback-helper-rm.out" 2>&1; then
         fail '_rm must reject unmanaged paths instead of deleting them directly'
     fi
     assert_exists "$unsafe_path" '_rm must leave unmanaged paths untouched'
@@ -349,11 +352,11 @@ assert_file_contains "$manifest" '"existed":false' 'manifest must record existed
 [[ -s "$is_backup_dir/latest" ]] || fail 'latest pointer must point to newest backup'
 
 before_dry_run="$(cat "$is_config_json")"
-rollback_latest_backup --dry-run >/tmp/backup-rollback-dry-run.out
+rollback_latest_backup --dry-run >"$TEST_ROOT/backup-rollback-dry-run.out"
 after_dry_run="$(cat "$is_config_json")"
 [[ $before_dry_run == "$after_dry_run" ]] || fail 'rollback --dry-run must not modify files'
 
-rollback_latest_backup --yes >/tmp/backup-rollback-run.out
+rollback_latest_backup --yes >"$TEST_ROOT/backup-rollback-run.out"
 assert_file_contains "$is_config_json" '{"old":true}' 'rollback must restore previous config.json'
 assert_exists "$is_conf_dir/old.json" 'rollback must restore deleted conf/*.json'
 assert_not_exists "$is_conf_dir/new.json" 'rollback must delete manifest existed=false files'
@@ -366,20 +369,20 @@ assert_file_contains "$rollback_manifest" '"operation":"pre-rollback"' 'rollback
 
 cat >"$is_backup_dir/latest" <<<"$latest_id"
 rm -f "$backup_txn/config.json"
-if rollback_latest_backup --yes >/tmp/backup-rollback-missing.out 2>&1; then
+if rollback_latest_backup --yes >"$TEST_ROOT/backup-rollback-missing.out" 2>&1; then
     fail 'rollback must refuse when a backup file is missing'
 fi
 
 printf 'not json\n' >"$manifest"
-if rollback_latest_backup --yes >/tmp/backup-rollback-bad-manifest.out 2>&1; then
+if rollback_latest_backup --yes >"$TEST_ROOT/backup-rollback-bad-manifest.out" 2>&1; then
     fail 'rollback must refuse when manifest is damaged'
 fi
 
-assert_file_contains "$REPO_ROOT/.github/workflows/release.yml" "for file in tests/*.sh" 'release workflow must run full local test matrix'
+assert_file_contains "$WORKFLOW_FILE" "for file in tests/*.sh" 'release workflow must run full local test matrix'
 awk '
     /for file in tests\/\*\.sh/ { check_line = NR }
     /- name: tar/ { tar_line = NR }
     END { exit !(check_line && tar_line && check_line < tar_line) }
-' "$REPO_ROOT/.github/workflows/release.yml" || fail 'release workflow local test matrix must run before the tar step'
+' "$WORKFLOW_FILE" || fail 'release workflow local test matrix must run before the tar step'
 
 printf '[PASS] backup and rollback checks\n'

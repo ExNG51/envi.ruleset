@@ -10,7 +10,7 @@ assert_rejects_path() {
     local path=$1
     local description=$2
 
-    if validate_rollback_manifest_path "$path" false >/tmp/rollback-manifest-safety.out 2>&1; then
+    if validate_rollback_manifest_path "$path" false >"$TEST_ROOT/rollback-manifest-safety.out" 2>&1; then
         fail "$description"
     fi
 }
@@ -19,7 +19,7 @@ assert_allows_path() {
     local path=$1
     local description=$2
 
-    validate_rollback_manifest_path "$path" false >/tmp/rollback-manifest-safety.out 2>&1 || fail "$description"
+    validate_rollback_manifest_path "$path" false >"$TEST_ROOT/rollback-manifest-safety.out" 2>&1 || fail "$description"
 }
 
 write_manifest() {
@@ -34,7 +34,7 @@ write_manifest() {
   "schema_version":1,
   "created_at":"2026-05-21T00:00:00Z",
   "operation":"manifest-safety",
-  "script_repo":"ExNG51/sing-box",
+  "script_repo":"ExNG51/envi.ruleset",
   "script_version":"test",
   "sing_box_version_before":"test",
   "sing_box_version_after":null,
@@ -117,6 +117,8 @@ mkdir -p "$TUIC_HOP_INSTANCE_DIR" "$safe_txn/etc/tuic-port-hopping/instances"
 printf 'mutated\n' >"$TUIC_HOP_INSTANCE_DIR/443.env"
 printf 'original\n' >"$safe_txn/etc/tuic-port-hopping/instances/443.env"
 write_manifest "$safe_txn" "$TUIC_HOP_INSTANCE_DIR/443.env" true '"etc/tuic-port-hopping/instances/443.env"'
+sed 's@ExNG51/envi.ruleset@ExNG51/sing-box@' "$safe_txn/manifest.json" >"$TEST_ROOT/legacy.json"
+rollback_validate_manifest "$TEST_ROOT/legacy.json" || fail 'legacy script_repo must remain readable'
 rollback_backup_transaction_dir "$safe_txn" --yes >"$TEST_ROOT/safe-rollback.out"
 [[ $(cat "$TUIC_HOP_INSTANCE_DIR/443.env") == original ]] || fail 'safe manifest rollback must restore allowed hop env'
 

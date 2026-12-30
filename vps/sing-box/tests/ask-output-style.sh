@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=tests/lib/repo_paths.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/repo_paths.sh" || exit 1
+cd "$SING_BOX_ROOT" || exit 1
+
+REPO_ROOT=$SING_BOX_ROOT
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/sing-box-ask-style.XXXXXX")"
 ASK_SNIPPET="$TMP_DIR/ask-snippet.sh"
 trap 'rm -rf "$TMP_DIR"' EXIT

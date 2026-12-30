@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
+# shellcheck source=tests/lib/repo_paths.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/repo_paths.sh" || exit 1
+
 # P2-04: CI version extraction must produce exactly one correct is_sh_ver= line
 # from sing-box.sh, even if other .sh files also contain is_sh_ver=.
 
@@ -9,7 +12,7 @@ fail() {
     exit 1
 }
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT=$SING_BOX_ROOT
 TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/sb-civer.XXXXXX")"
 trap 'rm -rf "$TEST_ROOT"' EXIT
 
@@ -54,11 +57,11 @@ if manager_version_from_launcher "$missing_launcher" >/dev/null 2>&1; then
     fail "version parser must reject a missing is_sh_ver declaration"
 fi
 
-# --- Contract: release.yml must use the explicit sing-box.sh grep, not cat *.sh ---
-grep -q 'grep -m1.*sing-box.sh' "$REPO_ROOT/.github/workflows/release.yml" || \
-    fail "release.yml must grep sing-box.sh explicitly for version"
-if grep -q 'cat \*.sh' "$REPO_ROOT/.github/workflows/release.yml"; then
-    fail "release.yml must not use 'cat *.sh' for version extraction"
+# --- Contract: sing-box.yml must use the explicit sing-box.sh grep, not cat *.sh ---
+grep -q 'grep -m1.*sing-box.sh' "$WORKFLOW_FILE" || \
+    fail "sing-box.yml must grep sing-box.sh explicitly for version"
+if grep -q 'cat \*.sh' "$WORKFLOW_FILE"; then
+    fail "sing-box.yml must not use 'cat *.sh' for version extraction"
 fi
 
 printf '[PASS] ci version extraction checks\n'

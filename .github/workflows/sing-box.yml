@@ -1,0 +1,206 @@
+name: sing-box CI & Release
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'vps/sing-box/**'
+      - '.github/workflows/sing-box.yml'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'vps/sing-box/**'
+      - '.github/workflows/sing-box.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sing-box-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: vps/sing-box
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+      - name: bash syntax checks
+        run: |
+          bash -n sing-box.sh
+          bash -n install.sh
+          bash -n src/init.sh
+          bash -n src/core.sh
+          bash -n src/backup.sh
+          bash -n src/download.sh
+          bash -n src/firewall.sh
+          bash -n src/cert.sh
+          bash -n src/tuic.sh
+          bash -n src/tuic_port_hopping.sh
+          bash -n src/help.sh
+          bash -n src/version.sh
+      - name: shellcheck static analysis
+        run: |
+          # informational only: surfaces static issues without gating the build
+          shellcheck -x sing-box.sh install.sh src/*.sh || true
+      - name: hardening checks
+        run: bash tests/supply-chain-hardening.sh
+      - name: backup rollback checks
+        run: bash tests/backup-rollback.sh
+      - name: version pin checks
+        run: bash tests/version-pin.sh
+      - name: install behavior checks
+        run: bash tests/install-no-auto-reality.sh
+      - name: install support script checks
+        run: bash tests/install-support-script-load.sh
+      - name: AnyTLS menu certificate checks
+        run: bash tests/anytls-menu-certificate.sh
+      - name: AnyTLS ACME transaction checks
+        run: bash tests/anytls-acme-transaction.sh
+      - name: menu navigation checks
+        run: bash tests/menu-navigation.sh
+      - name: install command permission checks
+        run: bash tests/install-command-permissions.sh
+      - name: release package scope checks
+        run: bash tests/release-package-scope.sh
+      - name: local test matrix
+        run: |
+          pass_count=0
+          skip_count=0
+          for file in tests/*.sh; do
+            echo ">>> $file"
+            rc=0
+            out="$(bash "$file" 2>&1)" || rc=$?
+            printf '%s\n' "$out"
+            [[ $rc -eq 0 ]] || exit "$rc"
+            if printf '%s\n' "$out" | grep -q '\[SKIP\]'; then
+              skip_count=$((skip_count + 1))
+            else
+              pass_count=$((pass_count + 1))
+            fi
+          done
+          echo "Summary: pass=${pass_count} skip=${skip_count}"
+      - name: audit test matrix
+        run: |
+          if compgen -G "tests/audit/*.sh" >/dev/null; then
+            for file in tests/audit/*.sh; do
+              echo ">>> $file"
+              bash "$file"
+            done
+          else
+            echo "No audit tests found."
+          fi
+
+  root-regression:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+      - name: run envi.ruleset tracked root tests
+        run: |
+          python3 -m unittest tests/test_snell_manager.py tests/vps/test_debian_kernel_reboot.py tests/vps/test_debian_security_indexes.py
+          bash tests/vps/test_debian_security_maintain.sh
+          bash tests/vps/test_snell_manager_ui.sh
+
+  release:
+    needs:
+      - test
+      - root-regression
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: vps/sing-box
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: get ver and verify release state
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ver="$(grep -m1 -oE 'v[0-9]+(\.[0-9]+)+' sing-box.sh)"
+          [[ -n "$ver" ]] || { echo "Failed to extract version from sing-box.sh" >&2; exit 1; }
+          tag="sing-box-${ver}"
+          printf "is_sh_ver=%s\n" "$ver" >> "$GITHUB_ENV"
+          printf "release_tag=%s\n" "$tag" >> "$GITHUB_ENV"
+
+          tag_exists=false
+          if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+            tag_exists=true
+          fi
+
+          # 1) 检查草稿列表（/releases/tags/{tag} 不返回草稿 Release；不使用 | head 掩盖上游退出码）
+          draft_ids="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq ".[] | select(.draft == true and .tag_name == \"${tag}\") | .id")"
+          if [[ -n "$draft_ids" ]]; then
+            echo "ERROR: Draft release(s) (${draft_ids//$'\n'/,}) already exist for ${tag}. Delete or publish manually before retrying." >&2
+            exit 1
+          fi
+
+          # 2) 严格区分 HTTP 404（不存在）与其他错误（401/403/429/5xx/网络失败）
+          resp_file="$(mktemp)"
+          http_code="$(curl -sS -o "$resp_file" -w '%{http_code}' \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${tag}")"
+
+          release_exists=false
+          if [[ "$http_code" == "200" ]]; then
+            release_exists=true
+          elif [[ "$http_code" == "404" ]]; then
+            release_exists=false
+          else
+            echo "ERROR: GitHub API returned unexpected HTTP ${http_code} when checking release ${tag}." >&2
+            cat "$resp_file" >&2
+            rm -f "$resp_file"
+            exit 1
+          fi
+
+          if [[ "$tag_exists" == false && "$release_exists" == false ]]; then
+            rm -f "$resp_file"
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$tag_exists" == true && "$release_exists" == true ]]; then
+            is_draft="$(jq -r '.draft' "$resp_file")"
+            is_prerelease="$(jq -r '.prerelease' "$resp_file")"
+            asset_digest="$(jq -r '.assets[] | select(.name == "code.tar.gz") | .digest // empty' "$resp_file")"
+            rm -f "$resp_file"
+            if [[ "$is_draft" == "false" && "$is_prerelease" == "false" && "$asset_digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              echo "Complete published release ${tag} (digest=${asset_digest}) already exists; skipping."
+            else
+              echo "ERROR: Tag ${tag} exists but release state is invalid (draft=${is_draft}, prerelease=${is_prerelease}, digest=${asset_digest}). Manual recovery required." >&2
+              exit 1
+            fi
+          else
+            rm -f "$resp_file"
+            echo "ERROR: Inconsistent state for ${tag} (tag_exists=${tag_exists}, release_exists=${release_exists}). Failing fast." >&2
+            exit 1
+          fi
+      - name: tar
+        if: steps.meta.outputs.should_release == 'true'
+        run: tar zcvf code.tar.gz LICENSE README.md install.sh sing-box.sh src
+      - name: release
+        if: steps.meta.outputs.should_release == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: vps/sing-box/code.tar.gz
+          tag_name: ${{ env.release_tag }}
+          target_commitish: ${{ github.sha }}
+          name: sing-box ${{ env.is_sh_ver }}
+          overwrite_files: false
+          fail_on_unmatched_files: true

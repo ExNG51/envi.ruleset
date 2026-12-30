@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# shellcheck source=tests/lib/repo_paths.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/repo_paths.sh" || exit 1
+cd "$SING_BOX_ROOT" || exit 1
+
 fail() {
     printf '[FAIL] %s\n' "$1" >&2
     exit 1
@@ -29,13 +33,13 @@ assert_match 'safe_chmod_path \+x "\$is_core_bin" "\$is_sh_dir/\$is_core\.sh"' i
 assert_match 'safe_chmod_path \+x "\$is_sh_dir/\$is_core\.sh"' src/download.sh \
     'script update must chmod the management script target, not only command symlinks'
 
-assert_match 'run: bash tests/install-command-permissions\.sh' .github/workflows/release.yml \
+assert_match 'run: bash tests/install-command-permissions\.sh' "$WORKFLOW_FILE" \
     'release workflow must run command permission checks before packaging'
 
 awk '
     /run: bash tests\/install-command-permissions\.sh/ { check_line = NR }
     /- name: tar/ { tar_line = NR }
     END { exit !(check_line && tar_line && check_line < tar_line) }
-' .github/workflows/release.yml || fail 'release workflow command permission checks must run before the tar step'
+' "$WORKFLOW_FILE" || fail 'release workflow command permission checks must run before the tar step'
 
 printf '[PASS] install command permission checks\n'

@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -o pipefail
 
+# shellcheck source=tests/lib/repo_paths.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/repo_paths.sh" || exit 1
+cd "$SING_BOX_ROOT" || exit 1
+
 fail() {
     printf '[FAIL] %s\n' "$1" >&2
     exit 1
@@ -81,7 +85,7 @@ assert_log_not_contains() {
     fi
 }
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT=$SING_BOX_ROOT
 TEST_ROOT="$(mktemp -d)"
 trap 'rm -rf "$TEST_ROOT"' EXIT
 
@@ -1363,9 +1367,9 @@ assert_match 'load firewall\.sh' src/core.sh \
     'AnyTLS ACME preflight must load the dedicated firewall module'
 assert_no_match 'sort -V' src/core.sh \
     'version comparison must not depend on GNU sort -V'
-assert_match 'run: bash tests/anytls-acme-transaction\.sh' .github/workflows/release.yml \
+assert_match 'run: bash tests/anytls-acme-transaction\.sh' "$WORKFLOW_FILE" \
     'release workflow must run AnyTLS ACME transaction checks before packaging'
-assert_order 'run: bash tests/anytls-acme-transaction\.sh' '- name: tar' .github/workflows/release.yml \
+assert_order 'run: bash tests/anytls-acme-transaction\.sh' '- name: tar' "$WORKFLOW_FILE" \
     'release workflow AnyTLS ACME transaction checks must run before tar packaging'
 
 run_schema_generation_checks

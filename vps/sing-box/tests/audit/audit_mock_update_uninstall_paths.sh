@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# shellcheck source=tests/lib/repo_paths.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../lib/repo_paths.sh" || exit 1
+
 fail() {
     printf '[FAIL] %s\n' "$1" >&2
     exit 1
@@ -26,7 +29,7 @@ assert_not_contains() {
     fi
 }
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+REPO_ROOT=$SING_BOX_ROOT
 AUDIT_DIR="$REPO_ROOT/.audit-tmp"
 mkdir -p "$AUDIT_DIR"
 TEST_ROOT="$(mktemp -d "$AUDIT_DIR/mock-update-root.XXXXXX")"
@@ -98,8 +101,8 @@ fi
 if grep -nE 'sed -i .* /etc/sysctl\.conf|>>/etc/sysctl\.conf' "$REPO_ROOT/src/bbr.sh" >/dev/null; then
     risk P2 src/bbr.sh '_open_bbr' 'BBR modifies /etc/sysctl.conf without backup transaction; outside sing-box managed-file scope'
 fi
-if grep -nE 'tar zcvf code\.tar\.gz \./\*' "$REPO_ROOT/.github/workflows/release.yml" >/dev/null; then
-    risk P2 .github/workflows/release.yml 'tar' 'release package includes every root-level path, so committed audit artifacts would be packaged unless excluded'
+if grep -nE 'tar zcvf code\.tar\.gz \./\*' "$WORKFLOW_FILE" >/dev/null; then
+    risk P2 "$WORKFLOW_FILE" 'tar' 'release package includes every root-level path, so committed audit artifacts would be packaged unless excluded'
 fi
 
 cat "$RISKS"
