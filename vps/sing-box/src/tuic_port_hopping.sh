@@ -447,15 +447,6 @@ tuic_hop_safe_write_file() {
     safe_write_file "$path" "$content"
 }
 
-tuic_hop_safe_ensure_dir() {
-    local path=$1
-    type safe_ensure_dir >/dev/null 2>&1 || {
-        tuic_hop_fail "缺少 safe_ensure_dir，拒绝创建目录: $path"
-        return 1
-    }
-    safe_ensure_dir "$path"
-}
-
 tuic_hop_safe_remove_path() {
     type safe_remove_path >/dev/null 2>&1 || {
         tuic_hop_fail "缺少 safe_remove_path，拒绝删除。"
@@ -492,11 +483,7 @@ tuic_hop_write_common_files() {
     apply_content=$(tuic_hop_render_apply_script) || return 1
     systemd_content=$(tuic_hop_render_systemd_template) || return 1
 
-    tuic_hop_safe_ensure_dir "$TUIC_HOP_BASE_DIR" || return 1
-    tuic_hop_safe_ensure_dir "$TUIC_HOP_INSTANCE_DIR" || return 1
-    tuic_hop_safe_ensure_dir "$TUIC_HOP_NFT_RULE_DIR" || return 1
-    tuic_hop_safe_ensure_dir "$(dirname "$TUIC_HOP_APPLY_SCRIPT")" || return 1
-    tuic_hop_safe_ensure_dir "$(dirname "$TUIC_HOP_SYSTEMD_TEMPLATE")" || return 1
+    # safe_write_file 只备份目标文件，父目录由 mkdir -p 创建。
     tuic_hop_safe_write_file "$TUIC_HOP_APPLY_SCRIPT" "$apply_content" || return 1
     type safe_chmod_path >/dev/null 2>&1 || {
         tuic_hop_fail "缺少 safe_chmod_path，拒绝 chmod: $TUIC_HOP_APPLY_SCRIPT"
@@ -504,6 +491,16 @@ tuic_hop_write_common_files() {
     }
     safe_chmod_path 755 "$TUIC_HOP_APPLY_SCRIPT" || return 1
     tuic_hop_safe_write_file "$TUIC_HOP_SYSTEMD_TEMPLATE" "$systemd_content" || return 1
+}
+
+tuic_hop_refresh_runtime() {
+    tuic_hop_require_root_for_write || return 1
+    init_backup_transaction tuic-hop-refresh-runtime || return 1
+    if ! tuic_hop_write_common_files || ! systemctl daemon-reload || ! finalize_backup_transaction; then
+        tuic_hop_rollback_after_failure
+        return 1
+    fi
+    tuic_hop_print "TUIC Port-Hopping 公共文件已刷新。"
 }
 
 tuic_hop_check_nft_rule_syntax() {
@@ -1091,8 +1088,8 @@ tuic_hop_parse_enable_update_args() {
     }
     shift
     TUIC_HOP_REAL_PORT=$(tuic_hop_resolve_real_port "$target") || return 1
-    TUIC_HOP_RANGE_ARG=auto
-    TUIC_HOP_INTERVAL=$TUIC_HOP_DEFAULT_INTERVAL
+    TUIC_HOP_RANGE_ARG=
+    TUIC_HOP_INTERVAL=
     TUIC_HOP_ALLOW_MISSING_LISTENER=
     while [[ $# -gt 0 ]]; do
         case "$1" in
@@ -1121,6 +1118,20 @@ tuic_hop_parse_enable_update_args() {
             ;;
         esac
     done
+
+    local cfg start end
+    cfg=$(tuic_hop_get_config_file "$TUIC_HOP_REAL_PORT")
+    if [[ $mode == update && -f $cfg ]]; then
+        if [[ ! $TUIC_HOP_RANGE_ARG ]]; then
+            start=$(tuic_hop_read_env_value "$cfg" RANGE_START) || return 1
+            end=$(tuic_hop_read_env_value "$cfg" RANGE_END) || return 1
+            TUIC_HOP_RANGE_ARG=$start-$end
+        fi
+        if [[ ! $TUIC_HOP_INTERVAL ]]; then
+            TUIC_HOP_INTERVAL=$(tuic_hop_read_env_value "$cfg" HOP_INTERVAL) || TUIC_HOP_INTERVAL=$TUIC_HOP_DEFAULT_INTERVAL
+        fi
+    fi
+    : "${TUIC_HOP_RANGE_ARG:=auto}" "${TUIC_HOP_INTERVAL:=$TUIC_HOP_DEFAULT_INTERVAL}"
 }
 
 tuic_hop_main() {
@@ -1128,6 +1139,10 @@ tuic_hop_main() {
     local target real_port
 
     case "$subcommand" in
+    refresh-runtime)
+        [[ $# -eq 1 ]] || return 1
+        tuic_hop_refresh_runtime
+        ;;
     enable | update)
         shift
         tuic_hop_reset_state
@@ -1181,7 +1196,7 @@ tuic_hop_main() {
         tuic_hop_menu
         ;;
     -h | --help | help)
-        tuic_hop_print "Usage: sing-box tuic hop <enable|update|status|validate|hint|tcpdump|delete|delete-all|list>"
+        tuic_hop_print "Usage: sing-box tuic hop <enable|update|refresh-runtime|status|validate|hint|tcpdump|delete|delete-all|list>"
         ;;
     *)
         tuic_hop_fail "无法识别 TUIC Port-Hopping 子命令: $subcommand"
