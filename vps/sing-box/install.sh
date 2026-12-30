@@ -1,7 +1,7 @@
 #!/bin/bash
 
 is_sh_owner=ExNG51
-# github=https://github.com/ExNG51/sing-box
+# github=https://github.com/ExNG51/envi.ruleset
 
 : "${UI_TITLE_WIDTH:=60}"
 
@@ -149,7 +149,8 @@ is_log_dir=/var/log/$is_core
 is_sh_bin=/usr/local/bin/$is_core
 is_shell_profile=/root/.bashrc
 is_sh_dir=$is_core_dir/sh
-is_sh_repo=$is_sh_owner/$is_core
+is_sh_repo=${is_sh_owner}/envi.ruleset
+is_sh_tag_prefix="sing-box-"
 is_pkg="wget tar bash ca-certificates coreutils"
 is_config_json=$is_core_dir/config.json
 tmp_var_lists=(
@@ -348,6 +349,108 @@ verify_sha256() {
     [[ $actual == "$expected" ]] || err "SHA256 校验失败: $file"
 }
 
+# install.sh 必须能独立运行，两个入口由 release-tag-namespace.sh 共同验证。
+sh_release_tag() {
+    local num=${1#"$is_sh_tag_prefix"}
+    num=${num#v}
+    [[ $num =~ ^[0-9]+(\.[0-9]+)+$ ]] || return 1
+    printf '%sv%s\n' "$is_sh_tag_prefix" "$num"
+}
+
+sh_display_version() {
+    local tag
+    tag=$(sh_release_tag "$1") || return 1
+    printf '%s\n' "${tag#"$is_sh_tag_prefix"}"
+}
+
+version_compare() {
+    awk -v x="${1#v}" -v y="${2#v}" 'BEGIN {
+        n=split(x,a,"[.]"); m=split(y,b,"[.]")
+        for (i=1; i<=n || i<=m; i++) {
+            if (a[i]+0 != b[i]+0) { print (a[i]+0 > b[i]+0 ? 1 : -1); exit }
+        }
+        print 0
+    }'
+}
+
+# 初装时 jq 可能尚未就绪。只取顶层发布项或 assets 数组的直接字段。
+github_json() {
+    local asset=${1:-}
+    if type -P jq >/dev/null; then
+        jq -sr --arg asset "$asset" '
+            if length != 1 then error("invalid response") else .[0] end |
+            if $asset != "" then .assets[] | select(.name == $asset) | .digest
+            elif type == "array" then length, (.[] |
+                select(.draft == false and .prerelease == false) |
+                .tag_name | strings | select(test("^sing-box-v[0-9]+(\\.[0-9]+)+\\z")))
+            else error("expected array") end'
+        return
+    fi
+    LC_ALL=C awk -v asset="$asset" '
+        function token(    t) {
+            while (sub(/^[[:space:]]+/, "", line) || !length(line))
+                if (!length(line) && (getline line) <= 0) return ""
+            if (!match(line, /^("([^"\\[:cntrl:]]|\\(["\\\/bfnrt]|u[0-9a-fA-F]{4}))*"|true|false|null|-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?|[][{}:,])/)) exit 1
+            t=substr(line,1,RLENGTH); line=substr(line,RLENGTH+1); return t
+        }
+        function value(t,mode,    end,k,v,f) {
+            if (t!="{" && t!="[") {
+                if (t=="" || t ~ /^[]}:,]$/) exit 1
+                return
+            }
+            end=(t=="{" ? "}" : "]")
+            v=token()
+            if (v==end) return
+            do {
+                if (t=="{") {
+                    if (v !~ /^"/ || token()!=":") exit 1
+                    k=substr(v,2,length(v)-2); v=token(); f[k]=v
+                }
+                if (mode=="list") {
+                    if (v!="{") exit 1
+                    count++; value(v,"item")
+                } else if (mode=="root" && k=="assets" && v=="[") value(v,"list")
+                else value(v,"")
+                v=token()
+                if (v==end) break
+                if (v!=",") exit 1
+                v=token()
+            } while (1)
+            if (mode!="item") return
+            if (asset!="" && f["name"]=="\"" asset "\"" && f["digest"] ~ /^"sha256:[0-9a-f]+"$/)
+                print substr(f["digest"],2,length(f["digest"])-2)
+            if (asset=="" && f["draft"]=="false" && f["prerelease"]=="false" && f["tag_name"] ~ /^"sing-box-v[0-9]+(\.[0-9]+)+"$/)
+                tags=tags "\n" substr(f["tag_name"],2,length(f["tag_name"])-2)
+        }
+        BEGIN {
+            first=token()
+            if (first!=(asset=="" ? "[" : "{")) exit 1
+            value(first,asset=="" ? "list" : "root")
+            if (token()!="") exit 1
+            if (asset=="") print (count+0) tags
+        }'
+}
+
+latest_sh_tag() {
+    local MAX_RELEASE_PAGES=10 page json rows count tag best=
+    for ((page=1; page<=MAX_RELEASE_PAGES; page++)); do
+        json=$(_wget -qO- "https://api.github.com/repos/${is_sh_repo}/releases?per_page=30&page=${page}&v=$RANDOM") || return 1
+        rows=$(github_json <<<"$json") || return 1
+        {
+            read -r count || return 1
+            while IFS= read -r tag; do
+                [[ $tag ]] || continue
+                if [[ ! $best || $(version_compare "${tag#"$is_sh_tag_prefix"}" "${best#"$is_sh_tag_prefix"}") == 1 ]]; then
+                    best=$tag
+                fi
+            done
+        } <<<"$rows"
+        ((count < 30)) && break
+    done
+    [[ $best ]] || return 1
+    printf '%s\n' "$best"
+}
+
 get_github_asset_digest() {
     local repo=$1
     local tag=$2
@@ -360,23 +463,8 @@ get_github_asset_digest() {
     fi
     json_file="$tmpdir/github-${repo//\//-}-${tag}.json"
     download_to_file "$api" "$json_file" || return 1
-    digest=$(awk -v asset="$asset" '
-        /"name":/ {
-            name=$0
-            sub(/^.*"name"[[:space:]]*:[[:space:]]*"/, "", name)
-            sub(/".*$/, "", name)
-        }
-        /"digest":/ {
-            digest=$0
-            sub(/^.*"digest"[[:space:]]*:[[:space:]]*"/, "", digest)
-            sub(/".*$/, "", digest)
-            if (name == asset && digest != "null") {
-                print digest
-                exit
-            }
-        }
-    ' "$json_file")
-    [[ $digest ]] || err "无法获取 ${repo} ${tag} ${asset} 的 SHA256 digest."
+    digest=$(github_json "$asset" <"$json_file") || return 1
+    [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
     echo "$digest"
 }
 
@@ -610,17 +698,16 @@ download() {
         fi
         asset="${is_core}-${is_core_ver:1}-linux-${is_arch}.tar.gz"
         [[ $is_core_ver ]] && link="https://github.com/${is_core_repo}/releases/download/${is_core_ver}/${asset}"
-        digest=$(get_github_asset_digest "$is_core_repo" "$is_core_ver" "$asset")
+        digest=$(get_github_asset_digest "$is_core_repo" "$is_core_ver" "$asset") || err "无法获取 $asset 的有效 SHA256 digest."
         name=$is_core_name
         tmpfile=$tmpcore
         is_ok=$is_core_ok
         ;;
     sh)
         asset=code.tar.gz
-        is_sh_latest_ver=$(_wget -qO- "https://api.github.com/repos/${is_sh_repo}/releases/latest?v=$RANDOM" | grep tag_name | grep -E -o 'v([0-9.]+)')
-        [[ $is_sh_latest_ver ]] || err "获取 ${is_core_name} 脚本最新版本失败."
+        is_sh_latest_ver=$(latest_sh_tag) || err "获取 ${is_core_name} 脚本最新版本失败."
         link=https://github.com/${is_sh_repo}/releases/download/${is_sh_latest_ver}/${asset}
-        digest=$(get_github_asset_digest "$is_sh_repo" "$is_sh_latest_ver" "$asset")
+        digest=$(get_github_asset_digest "$is_sh_repo" "$is_sh_latest_ver" "$asset") || err "无法获取 $asset 的有效 SHA256 digest."
         name="$is_core_name 脚本"
         tmpfile=$tmpsh
         is_ok=$is_sh_ok

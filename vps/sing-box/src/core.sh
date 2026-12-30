@@ -2443,29 +2443,42 @@ update() {
         else
             msg "\n使用 pinned stable 版本更新 $is_show_name: $(_green $is_new_ver)\n"
         fi
-    else
-        [[ $1 ]] && is_new_ver=v${1#v}
-        [[ $is_run_ver == $is_new_ver ]] && {
+    elif [[ ${1:-} ]]; then
+        if [[ $is_update_name == sh ]]; then
+            is_new_ver=$(sh_display_version "$1") || err "无效的脚本版本: $1"
+        else
+            is_new_ver=v${1#v}
+        fi
+        if [[ $is_run_ver == "$is_new_ver" ]]; then
             msg "\n自定义版本和当前 $is_show_name 版本一样, 无需更新.\n"
             return 0
-        }
-        if [[ $is_new_ver ]]; then
-            msg "\n使用自定义版本更新 $is_show_name: $(_green $is_new_ver)\n"
-        else
-            get_latest_version $is_update_name
-            [[ $is_run_ver == $latest_ver ]] && {
-                msg "\n$is_show_name 当前已经是最新版本了.\n"
-                return 0
-            }
-            msg "\n发现 $is_show_name 新版本: $(_green $latest_ver)\n"
-            is_new_ver=$latest_ver
         fi
+        msg "\n使用自定义版本更新 $is_show_name: $(_green "$is_new_ver")\n"
+    else
+        get_latest_version "$is_update_name"
+        if [[ $is_update_name == sh ]]; then
+            case $(version_compare "$is_run_ver" "$latest_ver") in
+            0) msg "当前已经是最新版本 ($is_run_ver, 源: $is_sh_repo)"; return 0 ;;
+            1) err "拒绝自动降级 $is_run_ver 到 $latest_ver，请显式指定版本." ;;
+            -1) ;;
+            *) err "脚本版本比较失败." ;;
+            esac
+        elif [[ $is_run_ver == "$latest_ver" ]]; then
+            msg "\n$is_show_name 当前已经是最新版本了.\n"
+            return 0
+        fi
+        msg "\n发现 $is_show_name 新版本: $(_green "$latest_ver")\n"
+        is_new_ver=$latest_ver
     fi
     begin_backup_transaction_if_needed "update-$is_update_name" && is_update_backup_finalize=1
     download $is_update_name $is_new_ver
     [[ $is_update_backup_finalize ]] && finalize_backup_transaction && unset is_update_backup_finalize
     msg "更新成功, 当前 $is_show_name 版本: $(_green $is_new_ver)\n"
-    msg "$(_green 请查看更新说明: https://github.com/$is_update_repo/releases/tag/$is_new_ver)\n"
+    local release_tag=$is_new_ver
+    if [[ $is_update_name == sh ]]; then
+        release_tag=$(sh_release_tag "$is_new_ver") || return 1
+    fi
+    msg "$(_green 请查看更新说明: https://github.com/$is_update_repo/releases/tag/$release_tag)\n"
     [[ $is_update_name != 'sh' ]] && manage restart $is_update_name &
 }
 

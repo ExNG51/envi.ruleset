@@ -249,7 +249,7 @@ ui_init_colors
 ui_init_prompt_input
 
 is_sh_owner=ExNG51
-# github=https://github.com/ExNG51/sing-box
+# github=https://github.com/ExNG51/envi.ruleset
 
 msg() { ui_print "$@"; }
 _red() { ui_red_text "$@"; }
@@ -388,7 +388,8 @@ is_log_dir=/var/log/$is_core
 is_sh_bin=/usr/local/bin/$is_core
 is_shell_profile=/root/.bashrc
 is_sh_dir=$is_core_dir/sh
-is_sh_repo=$is_sh_owner/$is_core
+is_sh_repo=${is_sh_owner}/envi.ruleset
+is_sh_tag_prefix="sing-box-"
 is_pkg="wget unzip tar qrencode bash ca-certificates coreutils"
 is_config_json=$is_core_dir/config.json
 is_caddy_bin=/usr/local/bin/caddy

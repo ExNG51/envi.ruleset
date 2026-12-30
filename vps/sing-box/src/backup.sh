@@ -270,7 +270,7 @@ backup_standard_managed_paths() {
 write_backup_transaction_manifest() {
     local transaction_dir=${1:-$IS_BACKUP_TXN_DIR}
     local manifest_tmp
-    local script_repo=${is_sh_repo:-ExNG51/sing-box}
+    local script_repo=${is_sh_repo:-ExNG51/envi.ruleset}
     local script_version=${is_sh_ver:-unknown}
     local sing_before=${is_core_ver:-unknown}
     local init_system=${is_init_system:-unknown}
