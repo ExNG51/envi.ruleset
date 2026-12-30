@@ -1,0 +1,39 @@
+name: Root Regression Tests
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'vps/snell-manager.sh'
+      - 'vps/debian-security-maintain.sh'
+      - 'tests/**'
+      - '.github/workflows/root-regression.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'vps/snell-manager.sh'
+      - 'vps/debian-security-maintain.sh'
+      - 'tests/**'
+      - '.github/workflows/root-regression.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: root-regression-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  root-regression:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+      - name: run envi.ruleset tracked root tests
+        run: |
+          python3 -m unittest tests/test_snell_manager.py tests/vps/test_debian_kernel_reboot.py tests/vps/test_debian_security_indexes.py
+          bash tests/vps/test_debian_security_maintain.sh
+          bash tests/vps/test_snell_manager_ui.sh

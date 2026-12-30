@@ -99,23 +99,9 @@ jobs:
             echo "No audit tests found."
           fi
 
-  root-regression:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - name: checkout
-        uses: actions/checkout@v4
-      - name: run envi.ruleset tracked root tests
-        run: |
-          python3 -m unittest tests/test_snell_manager.py tests/vps/test_debian_kernel_reboot.py tests/vps/test_debian_security_indexes.py
-          bash tests/vps/test_debian_security_maintain.sh
-          bash tests/vps/test_snell_manager_ui.sh
-
   release:
     needs:
       - test
-      - root-regression
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
