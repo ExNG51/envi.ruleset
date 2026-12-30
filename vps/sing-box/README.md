@@ -25,15 +25,17 @@
 
 ## 旧 VPS 一次性迁移（临时入口）
 
-仅用于近期从旧仓库切换到 `ExNG51/envi.ruleset`。先预览，再从后两条命令中选一条执行。交互确认从终端读取，无终端时需显式传入 `--yes`。
+仅用于近期从旧仓库切换到 `ExNG51/envi.ruleset`。先预览，再选交互确认或 `--yes` 执行。每条命令先下载并检查脚本结束标记，退出时清理临时文件并保留退出码。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ExNG51/envi.ruleset/main/vps/sing-box/migrate-legacy-vps.sh | sudo bash -s -- --dry-run
-curl -fsSL https://raw.githubusercontent.com/ExNG51/envi.ruleset/main/vps/sing-box/migrate-legacy-vps.sh | sudo bash
-curl -fsSL https://raw.githubusercontent.com/ExNG51/envi.ruleset/main/vps/sing-box/migrate-legacy-vps.sh | sudo bash -s -- --yes
+(tmp=$(mktemp) || exit 1; trap 'rm -f "$tmp"' EXIT; curl -fsSL https://raw.githubusercontent.com/ExNG51/envi.ruleset/main/vps/sing-box/migrate-legacy-vps.sh -o "$tmp" && grep -Fxq '# END migrate-legacy-vps.sh' "$tmp" && sudo bash "$tmp" --dry-run)
+(tmp=$(mktemp) || exit 1; trap 'rm -f "$tmp"' EXIT; curl -fsSL https://raw.githubusercontent.com/ExNG51/envi.ruleset/main/vps/sing-box/migrate-legacy-vps.sh -o "$tmp" && grep -Fxq '# END migrate-legacy-vps.sh' "$tmp" && sudo bash "$tmp")
+(tmp=$(mktemp) || exit 1; trap 'rm -f "$tmp"' EXIT; curl -fsSL https://raw.githubusercontent.com/ExNG51/envi.ruleset/main/vps/sing-box/migrate-legacy-vps.sh -o "$tmp" && grep -Fxq '# END migrate-legacy-vps.sh' "$tmp" && sudo bash "$tmp" --yes)
 ```
 
-助手先更新管理脚本并核对服务、core 和配置。检测到旧 TUIC 端口跳跃文件时，默认在 systemd 主机上刷新公共文件并检查实例状态。可加 `--skip-tuic-hop` 跳过刷新。请保存输出的事务 ID，回滚时按提示先恢复 TUIC，再恢复脚本。校验失败会中止，已完成的事务需人工核对。
+助手先更新管理脚本并核对服务、core 和配置。在运行 systemd 的主机上，检测到 TUIC 端口跳跃文件时会单独刷新公共文件，并核对实例、服务和 nft 规则。缺少 `nft` 时无法核对实例规则，可用 `--skip-tuic-hop` 跳过刷新。下载 `install.sh` 始终校验 TLS，证书异常时可用 `--install-script <local_path>` 指定可信副本。
+
+请保存事务 ID。回滚时先恢复 TUIC，再恢复脚本。若事务未通过校验，先检查提示中的清单和备份文件。
 
 ## 全新安装与日常管理（长期入口）
 

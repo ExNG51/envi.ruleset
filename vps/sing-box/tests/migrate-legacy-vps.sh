@@ -37,7 +37,8 @@ require_root() { :; }
 command() {
     if [[ $1 == -v ]]; then
         [[ $2 == systemctl && $init == openrc ]] && return 1
-        [[ $2 == curl && $fault == wget ]] && return 1
+        [[ $2 == curl && ( $fault == wget* || $fault == busybox ) ]] && return 1
+        [[ $2 == nft && $fault == no-nft ]] && return 1
     fi
     builtin command "$@"
 }
@@ -45,8 +46,22 @@ main "$@"; exit $?
 RUN
 sed "s|/dev/tty|\"\$root/tty\"|g" "$tmp/run" >"$tmp/tty-run"
 
-# 复用同一版本安装器的暂存、替换、备份和成功回执，仅隔离下载与系统路径。
-sed '/^if .*IS_INSTALL_LIB_ONLY/,$d' install.sh >"$tmp/installer"
+damage_backup() {
+    local txn=$1 manifest=$1/manifest.json
+    case $2 in
+    manifest) echo invalid >"$manifest" ;;
+    missing) mv "$txn/$(jq -r '.files[0].backup_path' "$manifest")" "$txn/gone" ;;
+    paths) jq 'del(.files[-1])' "$manifest" >"$txn/partial" && mv "$txn/partial" "$manifest" ;;
+    esac
+}
+
+# 复用真实安装事务，允许单独篡改成功回执以验证交叉核对。
+sed '/^if .*IS_INSTALL_LIB_ONLY/,$d
+/^    printf .*update-script completed/i\
+    if [[ $fault == receipt-ver ]]; then is_sh_ver=v0.0; fi\
+    if [[ $fault == receipt-repo ]]; then is_sh_repo=wrong/repo; fi
+' install.sh >"$tmp/installer"
+declare -f damage_backup >>"$tmp/installer"
 cat >>"$tmp/installer" <<'INSTALL'
 . "$tmp/paths"
 ensure_root_for_execution() { :; }
@@ -56,39 +71,50 @@ local_install=1
 if read -r ignored; then exit 12; fi
 echo "$*" >"$tmp/args"
 main "$@" || exit 13
-txn=$is_backup_dir/$(<"$is_backup_dir/latest")
+echo "$IS_LAST_BACKUP_TXN_DIR" >"$root/script-txn"
+damage_backup "$IS_LAST_BACKUP_TXN_DIR" "$fault"
 case $fault in
     config) echo changed >>"$is_core_dir/config.json" ;;
     env-before) echo changed >>"$TUIC_HOP_INSTANCE_DIR/10443.env" ;;
-    pid) echo 43 >"$root/pid" ;;
+    pid) cp -R "$proc_dir/42" "$proc_dir/43"; echo 43 >"$root/pid" ;;
     ticks) sed 's/ 123$/ 456/' "$proc_dir/42/stat" >"$proc_dir/42/stat.new"; mv "$proc_dir/42/stat.new" "$proc_dir/42/stat" ;;
     repo) echo 'is_sh_repo=wrong/repo' >>"$is_sh_dir/src/init.sh" ;;
-    manifest) echo invalid >"$txn/manifest.json" ;;
-    missing) mv "$txn/$(jq -r '.files[0].backup_path' "$txn/manifest.json")" "$txn/gone" ;;
+    both) echo unrelated-before >"$is_backup_dir/latest" ;;
+    duplicate) echo '[OK] update-script completed duplicate' ;;
     exit) exit 14 ;;
 esac
 INSTALL
 
-# 新命令入口执行真实 refresh-runtime，服务和 nft 操作落到 mock 中。
+# 如果误用命令入口或直接加载 init.sh，模拟旧 Caddy 和缺失 TLS 文件的副作用。
 sed -n '1p; /^is_sh_ver=/p' sing-box.sh >"$tmp/source/sing-box.sh"
-cat >>"$tmp/source/sing-box.sh" <<'LAUNCHER'
-. "$tmp/paths"
-[[ $* == 'tuic hop refresh-runtime' ]] || exit 15
-if read -r ignored; then exit 16; fi
-"$is_core_bin" version || exit 17
-TUIC_HOP_BASE_DIR=$root/etc/tuic-port-hopping
-. "$is_sh_dir/src/backup.sh"
-. "$is_sh_dir/src/tuic_port_hopping.sh"
-[[ $fault != stale ]] || exit 0
-tuic_hop_refresh_runtime || exit 18
-case $fault in
+echo ". \"\$root/etc/sing-box/sh/src/init.sh\"" >>"$tmp/source/sing-box.sh"
+sed -n '/^is_sh_owner=/p; /^is_sh_repo=/p' src/init.sh >"$tmp/source/src/init.sh"
+cat >>"$tmp/source/src/init.sh" <<'INIT'
+touch "$tmp/sourced" "$root/etc/sing-box/bin"/tls.{cer,key}
+if [[ -f $root/lib/systemd/system/caddy.service ]]; then
+    echo 'restart caddy' >>"$root/actions"
+fi
+exit 15
+INIT
+
+# 真实模块在事务提交后才打印结果，在此模拟并发事务和故障。
+declare -f damage_backup >>"$tmp/source/src/tuic_port_hopping.sh"
+cat >>"$tmp/source/src/tuic_port_hopping.sh" <<'TUIC'
+tuic_hop_print() {
+    if read -r ignored; then return 16; fi
+    echo "$IS_LAST_BACKUP_TXN_DIR" >"$root/tuic-txn"
+    damage_backup "$IS_LAST_BACKUP_TXN_DIR" "${fault#tuic-}"
+    case $fault in
+    both)
+        cp -R "$IS_LAST_BACKUP_TXN_DIR" "$is_backup_dir/concurrent"
+        echo concurrent >"$is_backup_dir/latest" ;;
     env) echo changed >>"$TUIC_HOP_INSTANCE_DIR/10443.env" ;;
     nft) echo changed >>"$TUIC_HOP_NFT_RULE_DIR/tuic-port-hopping-10443.nft" ;;
-    table | active) touch "$root/$fault" ;;
-    tuic-manifest) echo invalid >"$IS_BACKUP_TXN_DIR/manifest.json" ;;
-    tuic-missing) mv "$IS_BACKUP_TXN_DIR/$(jq -r '.files[0].backup_path' "$IS_BACKUP_TXN_DIR/manifest.json")" "$IS_BACKUP_TXN_DIR/gone" ;;
-esac
-LAUNCHER
+    table | rules | active) touch "$root/$fault" ;;
+    esac
+    echo "$*"
+}
+TUIC
 
 cat >"$tmp/mock/systemctl" <<'MOCK'
 #!/usr/bin/env bash
@@ -100,25 +126,45 @@ case $* in
     else echo -e 'ActiveState=active\nSubState=running'; fi
     echo "MainPID=$pid" ;;
 'is-active tuic-port-hopping@10443.service')
+    case $fault in
+    unknown) echo unknown; exit 3 ;;
+    empty-unit) exit 3 ;;
+    unit-error) echo inactive; echo 'Failed to connect to bus' >&2; exit 1 ;;
+    esac
     if [[ -f $root/active ]]; then echo inactive; exit 3; fi
     echo active ;;
 'is-active tuic-port-hopping@443.service') echo inactive; exit 3 ;;
-daemon-reload) echo "$*" >>"$root/actions" ;;
+daemon-reload) echo "$*" >>"$root/actions"; [[ $fault != reload ]] ;;
 *) exit 20 ;;
 esac
 MOCK
 cat >"$tmp/mock/nft" <<'MOCK'
 #!/usr/bin/env bash
-[[ $* == 'list table inet tuic_hopping_10443' && ! -f $root/table ]]
+case $fault in
+nft-empty) exit 1 ;;
+nft-denied) echo 'Operation not permitted' >&2; exit 1 ;;
+esac
+if [[ $* == 'list table inet tuic_hopping_443' ]]; then echo 'No such file or directory' >&2; exit 1; fi
+[[ $* == 'list table inet tuic_hopping_10443' ]] || exit 21
+if [[ -f $root/table ]]; then echo 'table does not exist' >&2; exit 1; fi
+if [[ -f $root/rules ]]; then port=9999; else port=10443; fi
+echo "table inet tuic_hopping_10443 { chain prerouting { udp dport 52100-52500 redirect to :$port } }"
 MOCK
 cat >"$tmp/mock/curl" <<'MOCK'
 #!/usr/bin/env bash
 echo "$*" >"$tmp/download"
+[[ $fault != curl-ca ]] || exit 60
 cat "$tmp/payload"
 MOCK
 cat >"$tmp/mock/wget" <<'MOCK'
 #!/usr/bin/env bash
+if [[ $1 == --help ]]; then
+    if [[ $fault == busybox ]]; then echo 'BusyBox wget -q -O FILE' >&2; exit 1; fi
+    echo '--https-only --no-hsts'
+    exit 0
+fi
 echo "$https_proxy $*" >"$tmp/download"
+[[ $fault != wget-ca ]] || exit 5
 cat "$tmp/payload"
 MOCK
 chmod +x "$tmp/mock/"*
@@ -127,6 +173,8 @@ host() {
     root=$(mktemp -d "$tmp/host.XXXXXX")
     migration_paths "$root"
     export init=${1:-systemd}
+    export MIGRATE_SYSTEMD_RUN_DIR=$root/run/systemd/system
+    if [[ $init == systemd ]]; then mkdir -p "$MIGRATE_SYSTEMD_RUN_DIR"; fi
     mkdir -p "$is_sh_dir/src" "$is_core_dir"/{bin,conf} "$root"/{usr/local/bin,run,proc/42}
     printf 'is_sh_ver="v1.35"\n' >"$is_sh_dir/sing-box.sh"
     cat >"$is_sh_dir/src/init.sh" <<'LEGACY'
@@ -159,7 +207,7 @@ legacy_tuic() {
 }
 
 check_run() {
-    local expected=$1 rc=0 runner=$tmp/run
+    local expected_rc=$1 rc=0 runner=$tmp/run
     fault=$2
     shift 2
     case $fault in
@@ -168,9 +216,9 @@ check_run() {
     esac
     # 末尾哨兵保证安装器和 TUIC 子进程不会消耗管道中的输入。
     { cat "$runner"; echo 'exit 97'; } | bash -s -- "$@" >"$tmp/out" 2>&1 || rc=$?
-    if [[ $rc != "$expected" || -e $tmp/sourced || -n $(ls -A "$tmp/scratch") ]]; then
+    if [[ $rc != "$expected_rc" || -e $tmp/sourced || -n $(ls -A "$tmp/scratch") ]]; then
         cat "$tmp/out" >&2
-        echo "[FAIL] $fault $* expected=$expected actual=$rc" >&2
+        echo "[FAIL] $fault $* expected=$expected_rc actual=$rc" >&2
         exit 1
     fi
 }
@@ -223,15 +271,32 @@ contains '缺少唯一的 [OK]'
 diff -r "$tmp/before" "$root"
 cp "$tmp/installer" "$tmp/payload"
 url=https://raw.githubusercontent.com/ExNG51/envi.ruleset/main/vps/sing-box/install.sh
-for downloader in curl wget; do
+for downloader in curl wget busybox; do
     check_run 0 "$downloader" --plan -p http://localhost:8888 --insecure-download
-    if [[ $downloader == curl ]]; then
-        grep -Fxq -- "-fsSL --proto =https --tlsv1.2 --proxy http://localhost:8888 --insecure $url" "$tmp/download"
-    else
-        grep -Fxq -- "http://localhost:8888 -qO- --https-only --no-hsts --no-check-certificate $url" "$tmp/download"
-    fi
+    case $downloader in
+    curl) grep -Fxq -- "-q -fsSL --proto =https --tlsv1.2 --proxy http://localhost:8888 $url" "$tmp/download" ;;
+    wget) grep -Fxq -- "http://localhost:8888 -qO- --https-only --no-hsts $url" "$tmp/download" ;;
+    busybox) grep -Fxq -- "http://localhost:8888 -qO- $url" "$tmp/download" ;;
+    esac
     [[ $(<"$tmp/args") == '--update-script --dry-run --proxy http://localhost:8888 --insecure-download' ]]
 done
+for fault in curl-ca wget-ca; do
+    check_run 1 "$fault" --yes --insecure-download
+    contains '--install-script <local_path>'
+done
+
+for fault in unknown empty-unit unit-error no-nft nft-empty nft-denied; do
+    check_run 1 "$fault" --yes "${local_args[@]}"
+    contains '无法读取 TUIC 快照'
+    [[ ! -d $is_backup_dir ]]
+done
+mv "$proc_dir/42/stat" "$root/valid-stat"
+check_run 1 missing-stat --yes "${local_args[@]}"
+contains '无法读取 sing-box 服务状态'
+sed 's/ 123$/ invalid/' "$root/valid-stat" >"$proc_dir/42/stat"
+check_run 1 bad-stat --yes "${local_args[@]}"
+contains '无法读取 sing-box 服务状态'
+[[ ! -d $is_backup_dir ]]
 
 host
 mv "$is_core_dir/config.json" "$root/saved"
@@ -252,32 +317,57 @@ tx_sh=$(<"$is_backup_dir/latest")
 
 host
 legacy_tuic
+rm "$is_core_dir"/bin/tls.{cer,key}
+mkdir -p "$root/lib/systemd/system"
+echo 'legacy caddy' >"$root/lib/systemd/system/caddy.service"
 check_run 0 both -y --proxy http://localhost:8888 --insecure-download "${local_args[@]}"
 [[ $(<"$tmp/args") == '--update-script --yes --proxy http://localhost:8888 --insecure-download' ]]
 contains 'TUIC Port-Hopping: refreshed'
 [[ $(<"$root/actions") == daemon-reload ]]
+[[ ! -e $is_core_dir/bin/tls.cer && ! -e $is_core_dir/bin/tls.key ]]
+[[ $(<"$root/lib/systemd/system/caddy.service") == 'legacy caddy' ]]
 diff -r "$tmp/before/etc/tuic-port-hopping" "$root/etc/tuic-port-hopping"
 diff -r "$tmp/before/etc/nftables.d" "$TUIC_HOP_NFT_RULE_DIR"
 tx_sh=$(sed -n 's/^tx_sh=//p' "$tmp/out")
-tx_tuic=$(<"$is_backup_dir/latest")
+tx_tuic=$(basename "$(<"$root/tuic-txn")")
+[[ $(<"$is_backup_dir/latest") == concurrent && $tx_tuic != concurrent ]]
+contains "tx_tuic=$tx_tuic"
 validate_transaction "$tx_sh" update-sh
 validate_transaction "$tx_tuic" tuic-hop-refresh-runtime
 [[ $(rollback_lines) == "sing-box rollback $tx_tuic --yes
 sing-box rollback $tx_sh --yes" ]]
 
+host
+mkdir "$TUIC_HOP_NFT_RULE_DIR"
+echo old-rule >"$TUIC_HOP_NFT_RULE_DIR/tuic-port-hopping-10443.nft"
+check_run 0 residual --yes "${local_args[@]}"
+contains 'TUIC Port-Hopping: refreshed'
+[[ $(<"$root/actions") == daemon-reload ]]
+
 host openrc
 legacy_tuic
 check_run 0 openrc --yes "${local_args[@]}"
-contains '[WARN] 未找到 systemctl'
+contains '[WARN] 未检测到运行中的 systemd'
 contains 'running pid=42 starttime_ticks=123'
 [[ ! -e $root/actions ]]
 diff -r "$tmp/before/etc/tuic-port-hopping" "$root/etc/tuic-port-hopping"
 systemd=false
-rm "$proc_dir/42/cmdline"
+printf '/unrelated\0' >"$proc_dir/42/cmdline"
 echo 42 >"$pidfile"
-[[ $(service_snapshot) == 'running pid=42 starttime_ticks=123' ]]
+if service_snapshot; then exit 1; fi
+rm "$proc_dir/42/cmdline"
+if service_snapshot; then exit 1; fi
 rm "$pidfile"
 [[ $(service_snapshot) == 'stopped pid=0 starttime_ticks=-' ]]
+mv "$proc_dir" "$root/hidden-proc"
+if service_snapshot; then exit 1; fi
+
+host systemctl-only
+legacy_tuic
+[[ -x $tmp/mock/systemctl && ! -d $MIGRATE_SYSTEMD_RUN_DIR ]]
+check_run 0 systemctl-only --yes "${local_args[@]}"
+contains 'skipped (no running systemd)'
+[[ ! -e $root/actions ]]
 
 host
 legacy_tuic
@@ -291,23 +381,39 @@ check_run 1 env-before --yes "${local_args[@]}"
 contains 'TUIC .env/.nft SHA-256'
 [[ ! -e $root/actions ]]
 
-for fault in config env-before pid ticks repo manifest missing exit stale env nft active table tuic-manifest tuic-missing; do
+for fault in config env-before pid ticks repo receipt-ver receipt-repo manifest missing paths exit duplicate \
+    reload env nft active table rules tuic-manifest tuic-missing tuic-paths; do
     host
     legacy_tuic
     check_run 1 "$fault" --yes "${local_args[@]}"
     case $fault in
     config) contains 'core/config SHA-256 变化' ;;
-    env-before | env | nft | active | table) contains 'TUIC .env/.nft SHA-256、服务或 nft 表状态变化' ;;
+    env-before | env | nft | active | table | rules) contains 'TUIC .env/.nft SHA-256、服务或 nft 表状态变化' ;;
     pid | ticks) contains '服务状态、PID 或启动时间变化' ;;
-    repo) contains '迁移后脚本仓库校验失败' ;;
-    manifest | missing) contains '脚本备份事务校验失败' ;;
+    repo | receipt-*) contains '迁移后脚本版本或仓库与安装回执不符' ;;
+    manifest | missing | paths) contains '脚本备份事务校验失败' ;;
     exit) contains 'exit 14' ;;
-    stale) contains 'TUIC 未生成新事务' ;;
+    duplicate) contains '重复的 [OK]' ;;
+    reload) contains 'TUIC refresh-runtime 执行失败' ;;
     tuic-*) contains 'TUIC 备份事务校验失败' ;;
     esac
-    if [[ $fault == env ]]; then
-        [[ $(rollback_lines | head -1) == "sing-box rollback $(<"$is_backup_dir/latest") --yes" ]]
-    fi
+    contains '如需回滚'
+    tx_sh=$(basename "$(<"$root/script-txn")")
+    case $fault in
+    manifest | missing | paths | exit | duplicate | repo | receipt-*)
+        contains "$is_backup_dir/$tx_sh/manifest.json"
+        if rollback_lines; then exit 1; fi ;;
+    tuic-* | reload)
+        txn_dirs=("$is_backup_dir"/*_tuic-hop-refresh-runtime)
+        contains "${txn_dirs[0]}/manifest.json"
+        [[ $(rollback_lines) == "sing-box rollback $tx_sh --yes" ]]
+        [[ $(tail -2 "$tmp/out" | head -1) == *"${txn_dirs[0]}/manifest.json"* ]] ;;
+    env | nft | active | table | rules)
+        tx_tuic=$(basename "$(<"$root/tuic-txn")")
+        [[ $(rollback_lines) == "sing-box rollback $tx_tuic --yes
+sing-box rollback $tx_sh --yes" ]] ;;
+    *) [[ $(rollback_lines) == "sing-box rollback $tx_sh --yes" ]] ;;
+    esac
     if grep -q '迁移完成' "$tmp/out"; then exit 1; fi
 done
 echo '[PASS] standalone legacy VPS migration, snapshots and rollback order'
