@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+
+TYPES='build chore ci docs feat fix perf refactor revert style test'
+SCOPES='repo rules surge vps sing-box tuic snell shadowsocks ddns ebpf'
+
+reject() {
+    printf 'ERROR: %s\nTYPES: %s\nSCOPES: %s\nExample: fix(rules): correct a suffix in ChinaDNS.list\n' \
+        "$1" "$TYPES" "$SCOPES" >&2
+    exit 1
+}
+
+warn() {
+    printf 'WARNING: %s\n' "$1" >&2
+}
+
+# 只在校验 Header 时使用字节序，正文长度按当前区域设置计数。
+check_header() {
+    local LC_ALL=C
+    local pattern="^(${TYPES// /|})\\((${SCOPES// /|})\\)(!)?: ([a-z0-9].*)$"
+
+    [[ $header != *[!$'\001'-$'\177']* ]] || reject 'Header must be ASCII.'
+    [[ $header =~ $pattern ]] || reject 'Expected type(scope)[!]: subject starting with a lowercase letter or digit.'
+    breaking=${BASH_REMATCH[3]}
+    subject=${BASH_REMATCH[4]}
+    [[ $header != *. && $header != *[[:space:]] ]] || reject 'Remove the final period or trailing whitespace.'
+    (( ${#header} <= 80 )) || reject 'Header exceeds 80 characters.'
+}
+
+lines=()
+while IFS= read -r line || [[ -n $line ]]; do
+    line=${line//$'\r'/}
+    [[ $line == '# ------------------------ >8 ------------------------' ]] && break
+    [[ $line == '#'* ]] || lines+=("$line")
+done < "$1"
+
+header=${lines[0]}
+[[ -n $header ]] || reject 'Commit message and first line must be nonempty.'
+case $header in
+    'Merge '*|'Revert "'*|'fixup! '*|'squash! '*|'amend! '*) exit 0 ;;
+esac
+check_header
+
+has_body=false
+trailer='^([[:alnum:]-]+:|BREAKING CHANGE:|git-subtree-)'
+for ((i=1; i<${#lines[@]}; i++)); do
+    line=${lines[i]}
+    [[ $line =~ [^[:space:]] ]] || continue
+    [[ -z ${lines[1]} ]] || reject 'Leave a blank line between the header and body.'
+    has_body=true
+    [[ $line == *://* || $line == [[:space:]]* || $line =~ $trailer ]] && continue
+    (( ${#line} <= 80 )) || warn "Body line $((i+1)) exceeds 80 characters."
+done
+if [[ -n $breaking && $has_body == false ]]; then
+    reject 'Explain the breaking change in the body or a BREAKING CHANGE: footer.'
+fi
+
+(( ${#header} <= 72 )) || warn 'Header is 73–80 characters. Aim for 64 or fewer.'
+shopt -s nocasematch
+case ${subject%%[!a-zA-Z0-9_]*} in
+    added|adds|adding|fixed|fixes|fixing|updated|updates|updating|\
+    removed|removes|removing|changed|changes|changing|refactored|refactors|refactoring|\
+    moved|deleted|renamed|bumped|improved|implemented|created|cleaned)
+        warn 'Use an imperative verb at the start of the subject.' ;;
+esac
+exit 0
