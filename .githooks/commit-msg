@@ -41,19 +41,36 @@ esac
 check_header
 
 has_explanation=false
-breaking_footer='^BREAKING[- ]CHANGE:[[:space:]]+[^[:space:]]'
-trailer='^([[:alnum:]-]+:|BREAKING CHANGE:|git-subtree-)'
+in_breaking_trailer=false
+in_other_trailer=false
+breaking_trailer='^BREAKING[- ]CHANGE[[:space:]]*:'
+trailer='^[A-Za-z][A-Za-z0-9-]*[[:space:]]*:([[:space:]]|$)'
 for ((i=1; i<${#lines[@]}; i++)); do
     line=${lines[i]}
-    [[ $line =~ [^[:space:]] ]] || continue
-    [[ -z ${lines[1]} ]] || reject 'Leave a blank line between the header and body.'
-    if [[ $line =~ $breaking_footer ]]; then
-        has_explanation=true
+    if [[ ! $line =~ [^[:space:]] ]]; then
+        in_breaking_trailer=false
+        in_other_trailer=false
         continue
     fi
-    [[ $line =~ $trailer ]] && continue
+    [[ -z ${lines[1]} ]] || reject 'Leave a blank line between the header and body.'
+    if [[ $line =~ $breaking_trailer ]]; then
+        in_breaking_trailer=true
+        in_other_trailer=false
+        [[ ${line#*:} =~ ^[[:space:]]+[^[:space:]] ]] && has_explanation=true
+        continue
+    elif [[ $line =~ $trailer || $line =~ ^[[:alnum:]-]+: || $line == git-subtree-* ]]; then
+        in_breaking_trailer=false
+        in_other_trailer=true
+        continue
+    elif [[ $line == [[:space:]]* ]]; then
+        # 普通 trailer 的缩进续行仍属于元数据。
+        [[ $in_breaking_trailer == true || $in_other_trailer == false ]] && has_explanation=true
+        continue
+    fi
+    in_breaking_trailer=false
+    in_other_trailer=false
     has_explanation=true
-    [[ $line == *://* || $line == [[:space:]]* ]] && continue
+    [[ $line == *://* ]] && continue
     (( ${#line} <= 80 )) || warn "Body line $((i+1)) exceeds 80 characters."
 done
 if [[ -n $breaking && $has_explanation == false ]]; then
