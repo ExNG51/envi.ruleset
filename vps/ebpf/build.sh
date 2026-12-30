@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0
+# 本脚本遵循 GNU GPL v2.0，许可证全文见同目录的 LICENSE。
 # ==============================================================================
 # 可复现构建脚本：编译 vps/ebpf/tcp_fp_macos.c -> vps/ebpf/tcp_fp_macos.o
 # 并输出 SHA256 与同步更新管理器脚本内嵌 base64（可选 --sync-manager）

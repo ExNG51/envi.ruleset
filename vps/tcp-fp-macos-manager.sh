@@ -14,6 +14,11 @@
 #   chmod +x tcp-fp-macos-manager.sh
 #   sudo ./tcp-fp-macos-manager.sh
 #   sudo ./tcp-fp-macos-manager.sh install --yes
+#
+# 本管理脚本自身保留所有权利（All Rights Reserved）。
+# 内嵌的预编译字节码 tcp_fp_macos.o 遵循 GNU GPL v2.0。
+# 本仓库 vps/ebpf/ 目录提供完整源码 tcp_fp_macos.c、可复现构建脚本 build.sh
+# 及许可证全文 LICENSE。
 # ==============================================================================
 
 set -u
@@ -500,6 +505,7 @@ build_status_line() {
 # 内嵌 eBPF 字节码解压与校验
 # ==============================================================================
 
+# tcp_fp_macos.o 遵循 GPL-2.0，源码与许可证见 vps/ebpf/ 下的 tcp_fp_macos.c 和 LICENSE。
 emit_embedded_ebpf_gzip_base64() {
     cat <<'EMBEDDED_EOF'
 # BEGIN EMBEDDED_EBPF_OBJ_GZIP_BASE64
