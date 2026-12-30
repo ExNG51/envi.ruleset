@@ -23,17 +23,35 @@
 - 针对 UFW / firewalld 的 TCP 443 放行做了基础处理
 - 针对 systemd `ProtectSystem` 环境补充 ACME data directory 可写路径处理
 
-## 全新安装
+## 旧 VPS 一次性迁移（临时入口）
 
-以 root 身份下载并执行安装器。默认使用固定版本的 sing-box core。安装完成后不会自动创建任何代理协议配置。可运行 `sing-box` 或 `sb` 手动添加协议。
+仅用于近期从旧仓库切换到 `ExNG51/envi.ruleset`。先预览，再从后两条命令中选一条执行。交互确认从终端读取，无终端时需显式传入 `--yes`。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ExNG51/envi.ruleset/main/vps/sing-box/migrate-legacy-vps.sh | sudo bash -s -- --dry-run
+curl -fsSL https://raw.githubusercontent.com/ExNG51/envi.ruleset/main/vps/sing-box/migrate-legacy-vps.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/ExNG51/envi.ruleset/main/vps/sing-box/migrate-legacy-vps.sh | sudo bash -s -- --yes
+```
+
+助手先更新管理脚本并核对服务、core 和配置。检测到旧 TUIC 端口跳跃文件时，默认在 systemd 主机上刷新公共文件并检查实例状态。可加 `--skip-tuic-hop` 跳过刷新。请保存输出的事务 ID，回滚时按提示先恢复 TUIC，再恢复脚本。校验失败会中止，已完成的事务需人工核对。
+
+## 全新安装与日常管理（长期入口）
+
+新 VPS 先下载，成功后再用 `sudo` 执行安装器。默认使用固定版本的 sing-box core。安装完成后不会自动创建任何代理协议配置。可运行 `sing-box` 或 `sb` 手动添加协议。
 
 ```bash
 (
     tmp_inst="$(mktemp)" || exit 1
     trap 'rm -f "$tmp_inst"' EXIT
     curl -fsSL https://raw.githubusercontent.com/ExNG51/envi.ruleset/main/vps/sing-box/install.sh -o "$tmp_inst" &&
-        bash "$tmp_inst"
+        sudo bash "$tmp_inst"
 )
+```
+
+直接将 `install.sh` 通过管道交给 `sudo bash` 时，需使用 `sudo bash -s -- --yes` 跳过确认。日常管理 TUIC 端口跳跃使用以下命令。
+
+```bash
+sudo /usr/local/bin/sing-box tuic hop menu
 ```
 
 ## 从旧仓库迁移或仅更新脚本
