@@ -55,13 +55,14 @@ RULE-SET,https://raw.githubusercontent.com/ExNG51/envi.ruleset/main/anthropic.li
 | [vps/debian-security-maintain.sh](vps/debian-security-maintain.sh) | **仅限 Debian 12 Bookworm**（`systemd`）日常与安全更新维护 | `bash vps/debian-security-maintain.sh --help` |
 | [vps/shadowsocks-manager.sh](vps/shadowsocks-manager.sh) | Linux（`systemd` / OpenRC）Shadowsocks-Rust 与可选 Shadow-TLS v3 管理 | `bash vps/shadowsocks-manager.sh --help` |
 | [vps/snell-manager.sh](vps/snell-manager.sh) | Linux（`systemd`）Snell Server 安装、更新与配置管理 | `bash vps/snell-manager.sh --help` |
-| [vps/install_cloudflare_ddns.sh](vps/install_cloudflare_ddns.sh) + [vps/sync_cloudflare_ddns.sh](vps/sync_cloudflare_ddns.sh) | Cloudflare 双栈 DDNS 安装与 `cron` 同步套件（后者含从 `main` 分支自更新逻辑） | 下载审阅后以 `root` 运行安装脚本 |
+| [vps/install_cloudflare_ddns.sh](vps/install_cloudflare_ddns.sh) + [vps/sync_cloudflare_ddns.sh](vps/sync_cloudflare_ddns.sh) | Cloudflare 双栈 DDNS 安装与 `cron` 同步套件（后者含从 `main` 分支自更新逻辑） | 不支持 `--help`；阅读源码与配置要求后以 `root` 运行安装脚本 |
 | [vps/tcp-fp-macos-manager.sh](vps/tcp-fp-macos-manager.sh) + [vps/ebpf/](vps/ebpf/) | Linux（`systemd` + `tc` eBPF）出站 TCP SYN 指纹对齐，内嵌由 [vps/ebpf/](vps/ebpf/) 构建的预编译字节码 | `bash vps/tcp-fp-macos-manager.sh --help` |
 | [vps/sing-box/](vps/sing-box/README.md) | 独立管理的 sing-box 安装、配置、备份回滚与 TUIC 端口跳跃子项目，独立发布 `code.tar.gz` | 见 [vps/sing-box/README.md](vps/sing-box/README.md) |
 
 使用与安全前提：
 
-- 独立运维脚本均需 `root` 权限（多数依赖 `systemd`），建议先下载落盘审阅并执行 `--help` 查看说明（部分脚本支持 `--dry-run` 只读预演）。
+- 独立运维脚本均需 `root` 权限（多数依赖 `systemd`），建议先下载落盘审阅；上表标有 `--help` 的脚本可先运行 `--help` 查看说明（部分支持 `--dry-run` 只读预演）。
+- `vps/install_cloudflare_ddns.sh` 与 `vps/sync_cloudflare_ddns.sh` 不支持 `--help`——直接执行会进入安装向导或在有效配置下触发自更新与双栈 DDNS 同步，请先阅读脚本头部与配置要求后再运行。
 - 涉及防火墙、SSH、内核或网络栈变更前，请先确认远程回退通道并做好现有配置备份。
 
 ## 测试、CI 与维护
@@ -72,13 +73,13 @@ RULE-SET,https://raw.githubusercontent.com/ExNG51/envi.ruleset/main/anthropic.li
 python3 -m unittest tests/test_snell_manager.py tests/vps/test_debian_kernel_reboot.py tests/vps/test_debian_security_indexes.py
 bash tests/vps/test_debian_security_maintain.sh
 bash tests/vps/test_snell_manager_ui.sh
-(cd vps/sing-box && for f in tests/*.sh; do bash "$f"; done)
+(cd vps/sing-box && for f in tests/*.sh tests/audit/*.sh; do bash "$f" || exit 1; done)
 ```
 
 GitHub Actions 工作流边界：
 
 - [root-regression.yml](.github/workflows/root-regression.yml)：监听 `vps/snell-manager.sh`、`vps/debian-security-maintain.sh`、`tests/**` 及自身变更，运行仓库级回归测试。
-- [sing-box.yml](.github/workflows/sing-box.yml)：监听 `vps/sing-box/**` 及自身变更，运行子项目测试；当 `main` 分支中 `is_sh_ver` 递增时自动发布 `sing-box-v<版本号>`（资产为 `code.tar.gz`，排除测试目录与临时迁移脚本）。
+- [sing-box.yml](.github/workflows/sing-box.yml)：监听 `vps/sing-box/**` 及自身变更，运行子项目测试；当 `main` 分支中 `sing-box.sh` 的 `is_sh_ver` 对应标签与 Release 尚未发布时，自动打包 `code.tar.gz`（排除测试目录与临时迁移脚本）并发布 `sing-box-v<版本号>`。
 
 提交信息规范与本地验证钩子（`.githooks/commit-msg`）见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
