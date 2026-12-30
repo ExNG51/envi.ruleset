@@ -44,7 +44,7 @@ has_explanation=false
 in_breaking_trailer=false
 in_other_trailer=false
 breaking_trailer='^BREAKING[- ]CHANGE[[:space:]]*:'
-trailer='^[A-Za-z][A-Za-z0-9-]*[[:space:]]*:([[:space:]]|$)'
+trailer='^[[:alnum:]-]+[[:space:]]*:'
 for ((i=1; i<${#lines[@]}; i++)); do
     line=${lines[i]}
     if [[ ! $line =~ [^[:space:]] ]]; then
@@ -58,7 +58,7 @@ for ((i=1; i<${#lines[@]}; i++)); do
         in_other_trailer=false
         [[ ${line#*:} =~ ^[[:space:]]+[^[:space:]] ]] && has_explanation=true
         continue
-    elif [[ $line =~ $trailer || $line =~ ^[[:alnum:]-]+: || $line == git-subtree-* ]]; then
+    elif [[ $line =~ $trailer || $line == git-subtree-* ]]; then
         in_breaking_trailer=false
         in_other_trailer=true
         continue
