@@ -260,6 +260,24 @@ for unknown in .personal notes.txt; do
     [[ ! -e $root/actions && -f $is_core_bin && -f $is_sh_dir/$unknown ]] || exit 1
     rm "$is_sh_dir/$unknown"
 done
+# 重装前必须拒绝卸载会遗留的配置项，且不能停止服务或改动现有安装。
+cp -a "$is_sh_dir" "$root/before-sh"
+cp "$is_core_bin" "$root/before-core"
+cp "$is_config_json" "$root/before-config"
+for entry in site.json.bak .keep .foo.json nested.json; do
+    path=$is_conf_dir/$entry
+    if [[ $entry == nested.json ]]; then mkdir "$path"; else echo keep >"$path"; fi
+    cp -a "$is_conf_dir" "$root/before-conf"
+    if main reinstall <<<y >"$root/out" 2>&1; then exit 1; fi
+    [[ ! -e $root/actions && ! -e $root/entered ]] || { echo "unexpected uninstall: $path" >&2; exit 1; }
+    grep -Fq -- "$path" "$root/out"
+    cmp "$root/before-core" "$is_core_bin"
+    cmp "$root/before-config" "$is_config_json"
+    diff -r "$root/before-sh" "$is_sh_dir"
+    diff -r "$root/before-conf" "$is_conf_dir"
+    rm -rf "$root/before-conf" "$path"
+done
+ln -s test.json "$is_conf_dir/alias.json"
 rc=0
 main reinstall <<<y >"$root/out" || rc=$?
 [[ $rc == 17 && -e $root/actions && -s $root/entered && ! -e $is_sh_dir ]] || exit 1

@@ -2178,6 +2178,19 @@ get() {
                 return 1
             }
         done
+        # 卸载只清理 conf 下非隐藏的 JSON 文件和软链，其他条目会阻止重新安装。
+        if [[ -e $is_conf_dir || -L $is_conf_dir ]]; then
+            [[ -d $is_conf_dir && ! -L $is_conf_dir ]] ||
+                { err "重装前请检查配置目录: $is_conf_dir"; return 1; }
+            local residuals
+            residuals=$(find "$is_conf_dir" -mindepth 1 -maxdepth 1 \
+                \( -name '.*' -o ! -name '*.json' -o \( ! -type f ! -type l \) \) -print) ||
+                { err "无法检查配置目录: $is_conf_dir"; return 1; }
+            if [[ $residuals ]]; then
+                err "重装前请先移走以下未受管理的配置项:\n$residuals"
+                return 1
+            fi
+        fi
         reinstall_tmp=$(mktemp) || return 1
         if ! cp "$is_sh_dir/install.sh" "$reinstall_tmp" || ! run_with_backup_transaction uninstall uninstall; then
             rm -f "$reinstall_tmp"
