@@ -1,0 +1,17 @@
+# Douyin application and media endpoints | 2027-01-02
+DOMAIN-SUFFIX,douyin.com
+DOMAIN-SUFFIX,iesdouyin.com
+DOMAIN-SUFFIX,amemv.com
+DOMAIN-SUFFIX,douyincdn.com
+DOMAIN-SUFFIX,douyinpic.com
+DOMAIN-SUFFIX,douyinstatic.com
+DOMAIN-SUFFIX,douyinvod.com
+DOMAIN-SUFFIX,idouyinvod.com
+DOMAIN-SUFFIX,douyinliving.com
+DOMAIN,aweme.snssdk.com
+DOMAIN,p-pc-weboff.byteimg.com
+DOMAIN,p3-pc-weboff.byteimg.com
+DOMAIN,p3-aweme-im-img.byteimg.com
+DOMAIN,p26-detailpage.byteimg.com
+# @v2-only DOMAIN,log.snssdk.com
+# @v2-only DOMAIN,mcs.snssdk.com

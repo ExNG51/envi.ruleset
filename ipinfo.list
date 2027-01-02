@@ -1,12 +1,10 @@
-# > Core Providers
+# IP lookup services | 2027-01-02
 DOMAIN-SUFFIX,ip2location.com
 DOMAIN-SUFFIX,ipregistry.co
 DOMAIN-SUFFIX,ipapi.com
 DOMAIN-SUFFIX,ipdata.co
 DOMAIN-SUFFIX,ipinfo.io
 DOMAIN-SUFFIX,ipip.net
-
-# > Risk & Reputation
 DOMAIN-SUFFIX,1ms.dog
 DOMAIN-SUFFIX,abuseipdb.com
 DOMAIN-SUFFIX,scamalytics.com
@@ -17,8 +15,6 @@ DOMAIN-SUFFIX,ip.net.coffee
 DOMAIN-SUFFIX,ip.skk.moe
 DOMAIN-SUFFIX,ipjiance.net
 DOMAIN-SUFFIX,ping0.cc
-
-# > Lookup Tools
 DOMAIN-SUFFIX,bgp.tools
 DOMAIN-SUFFIX,ipcheck.ing
 DOMAIN-SUFFIX,ip.ipyard.com

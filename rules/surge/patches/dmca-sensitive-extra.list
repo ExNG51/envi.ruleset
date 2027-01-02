@@ -1,0 +1,31 @@
+# Public announce checks and P2P clients | 2027-01-02
+DOMAIN,bt.nnm-club.info
+DOMAIN,bt02.nnm-club.cc
+DOMAIN,bt02.nnm-club.info
+DOMAIN,ht.therarbg.to
+DOMAIN,opentracker.lain.moscow
+DOMAIN,opentracker2.lain.moscow
+DOMAIN,t1.itrus.su
+DOMAIN,t2.itrus.su
+DOMAIN,tracker.2550505.my
+DOMAIN,tracker.anirena.com
+DOMAIN,tracker.bluefrog.pw
+DOMAIN,tracker.dler.com
+DOMAIN,tracker.dler.org
+DOMAIN,tracker.gcrenwp.top
+DOMAIN,tracker.kagami.blog
+DOMAIN,tracker.mywaifu.best
+DOMAIN,tracker.therarbg.to
+DOMAIN,tracker.zhuqiy.com
+DOMAIN,tracker2.dler.com
+DOMAIN,tracker2.dler.org
+PROCESS-NAME,BitTorrent.exe
+PROCESS-NAME,Deluge
+PROCESS-NAME,Transmission
+PROCESS-NAME,WebTorrent
+PROCESS-NAME,WebTorrent Helper
+PROCESS-NAME,WebTorrent.exe
+PROCESS-NAME,amule
+PROCESS-NAME,deluged
+PROCESS-NAME,qbittorrent
+PROCESS-NAME,qbittorrent.exe

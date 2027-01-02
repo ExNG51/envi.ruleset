@@ -1,0 +1,7 @@
+# Valve and Blizzard game services | 2027-01-02
+DOMAIN,login.steampowered.com
+DOMAIN,us.actual.battle.net
+DOMAIN,eu.actual.battle.net
+DOMAIN,kr.actual.battle.net
+IP-ASN,32590,no-resolve
+IP-ASN,57976,no-resolve

@@ -7,6 +7,9 @@ on:
       - 'vps/snell-manager.sh'
       - 'vps/debian-security-maintain.sh'
       - 'tests/**'
+      - 'vps/install_cloudflare_ddns.sh'
+      - 'rules/surge/**'
+      - '*.list'
       - '.github/workflows/root-regression.yml'
   pull_request:
     branches: [main]
@@ -14,6 +17,9 @@ on:
       - 'vps/snell-manager.sh'
       - 'vps/debian-security-maintain.sh'
       - 'tests/**'
+      - 'vps/install_cloudflare_ddns.sh'
+      - 'rules/surge/**'
+      - '*.list'
       - '.github/workflows/root-regression.yml'
   workflow_dispatch:
 
@@ -37,3 +43,73 @@ jobs:
           python3 -m unittest tests/test_snell_manager.py tests/vps/test_debian_kernel_reboot.py tests/vps/test_debian_security_indexes.py
           bash tests/vps/test_debian_security_maintain.sh
           bash tests/vps/test_snell_manager_ui.sh
+      - name: Check DDNS version boundary
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          if b'Define_ScriptVersion=' in Path('vps/install_cloudflare_ddns.sh').read_bytes():
+              raise SystemExit('Unexpected DDNS version assignment')
+          PY
+      - name: Check root mirrors
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import re
+          from pathlib import Path
+
+          source = Path('rules/surge')
+          def read_source(key):
+              raw = (source / (key + '.list')).read_bytes()
+              if re.search(r'[\x00-\x08\x0b-\x1f\x7f-\x9f\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]', raw.decode('utf-8')):
+                  raise SystemExit('Invalid source characters: ' + key)
+              return raw
+
+          direct = {'ChinaDNS': 'china-dns', 'GlobalDNS': 'global-dns', 'LocalAreaNetwork': 'local-area-network'}
+          for key in ('ipinfo', 'emby', 'cryptocurrency', 'audit'):
+              direct[key] = key
+          expected = {k + '.list': read_source(v) for k, v in direct.items()}
+          parts = {k + '.list': [] for k in ('broker', 'topstep', 'service', 'livestream', 'douyin', 'anthropic')}
+          markers = {
+              'service': r'# @root (service\.list|livestream\.list|-) [0-9]{2}',
+              'trade': r'# @root (broker\.list Broker|topstep\.list Topstep)',
+          }
+          for file in ('livestream', 'douyin', 'anthropic', 'service', 'trade'):
+              dest = None if file in markers else file + '.list'
+              skip = False
+              for row in read_source(file).decode('utf-8').split('\n'):
+                  if not row or (row.startswith('#') and not re.match(r'^#[ \t]*@', row)):
+                      continue
+                  if row.startswith('#'):
+                      if file in markers:
+                          match = re.fullmatch(markers[file], row)
+                          if not match:
+                              raise SystemExit('Invalid partition: ' + file)
+                          dest = match[1].split(' ')[0]
+                      elif row == '# @v3-only-start' and not skip:
+                          skip = True
+                      elif row == '# @v3-only-end' and skip:
+                          skip = False
+                      elif not skip and re.fullmatch(r'# @v2-only [A-Z0-9-]+,[!-~]+', row):
+                          parts[dest].append(row[11:])
+                      else:
+                          raise SystemExit('Invalid directive: ' + file)
+                  elif dest is None:
+                      raise SystemExit('Missing partition: ' + file)
+                  elif not skip and dest != '-':
+                      parts[dest].append(row)
+              if skip:
+                  raise SystemExit('Unclosed partition: ' + file)
+          service = parts['service.list']
+          digest = hashlib.sha256(('\n'.join(sorted(service)) + '\n').encode()).hexdigest()
+          if len(service) != 48 or digest != '1fe5663568a00f66f33f0ab5017a5a5ad587bfe2a927917feb32886e2af3d1fe':
+              raise SystemExit('Service partition drift')
+          for name, rows in parts.items():
+              if not rows or len(rows) != len(set(rows)):
+                  raise SystemExit('Empty or duplicate: ' + name)
+              expected[name] = ('# Generated from rules/surge/ | 2027-01-02\n' + '\n'.join(rows) + '\n').encode()
+          if {p.name for p in Path('.').glob('*.list')} != set(expected):
+              raise SystemExit('Unexpected root mirror set')
+          for name, data in expected.items():
+              if Path(name).read_bytes() != data:
+                  raise SystemExit('Mirror mismatch: ' + name)
+          PY

@@ -1,0 +1,11 @@
+# Google Drive application endpoints | 2027-01-02
+DOMAIN-SUFFIX,drive.google.com
+DOMAIN-SUFFIX,docs.google.com
+DOMAIN-SUFFIX,googledrive.com
+DOMAIN,drive.usercontent.google.com
+DOMAIN,drive.googleapis.com
+PROCESS-NAME,Google Drive
+# @surge-only Surge.tpl
+USER-AGENT,*com.google.Drive*
+USER-AGENT,Google.Drive*
+USER-AGENT,%E4%BA%91%E7%AB%AF%E7%A1%AC%E7%9B%98*

@@ -1,0 +1,10 @@
+# Vendor downloads and game cache endpoints | 2027-01-02
+DOMAIN-SUFFIX,download.prss.microsoft.com
+DOMAIN-SUFFIX,dl.delivery.mp.microsoft.com
+DOMAIN,osxapps.itunes.apple.com
+DOMAIN,iosapps.itunes.apple.com
+DOMAIN,download.windowsupdate.com
+DOMAIN,objects.githubusercontent.com
+DOMAIN,release-assets.githubusercontent.com
+AND,((DOMAIN-SUFFIX,steamcontent.com),(DOMAIN-WILDCARD,cache*.steamcontent.com))
+AND,((DOMAIN-SUFFIX,epicgames.com),(DOMAIN-WILDCARD,download*.epicgames.com))

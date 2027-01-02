@@ -1,0 +1,6 @@
+# Apple service ownership and macOS clients | 2027-01-02
+DOMAIN-SUFFIX,appstore.com
+DOMAIN-SUFFIX,organicfruitapps.com
+DOMAIN-SUFFIX,qwapi.com
+PROCESS-NAME,Music
+PROCESS-NAME,TV

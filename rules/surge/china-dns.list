@@ -1,0 +1,17 @@
+# DNS endpoint review | 2027-01-02
+# > CHINA DNS DOMAIN
+DOMAIN,doh.pub
+DOMAIN,sm2.doh.pub
+DOMAIN,dns.alidns.com
+DOMAIN-SUFFIX,api.xmancdn.net
+DOMAIN-SUFFIX,api-huacloud.net
+DOMAIN-SUFFIX,api-huacloud.com
+DOMAIN-KEYWORD,api-huacloud
+# > CHINA DNS IP-CIDR
+IP-CIDR,114.114.114.114/32,no-resolve
+IP-CIDR,119.29.29.29/32,no-resolve
+IP-CIDR,220.248.179.9/32,no-resolve
+IP-CIDR,223.5.5.5/32,no-resolve
+IP-CIDR,223.6.6.6/32,no-resolve
+IP-CIDR,58.20.127.170/32,no-resolve
+IP-CIDR,58.20.127.238/32,no-resolve

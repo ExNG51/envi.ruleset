@@ -1,0 +1,3 @@
+# ChatGPT WebPubSub and OpenAI AS401518 | 2027-01-02
+AND,((DOMAIN-SUFFIX,webpubsub.azure.com),(DOMAIN-WILDCARD,chatgpt-*.webpubsub.azure.com))
+IP-ASN,401518,no-resolve

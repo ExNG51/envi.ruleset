@@ -1,0 +1,27 @@
+# Advertising and SDK endpoint review | 2027-01-02
+DOMAIN,analytics.adjust.com
+DOMAIN,api-eu.mixpanel.com
+DOMAIN,api.mixpanel.com
+DOMAIN,app.adjust.com
+DOMAIN,ws.tapjoy.com
+DOMAIN-SUFFIX,51.la
+DOMAIN-SUFFIX,analytics-sg.tiktok.com
+DOMAIN-SUFFIX,appsflyersdk.com
+DOMAIN-SUFFIX,cn.miaozhen.com
+DOMAIN-SUFFIX,cnzz.com
+DOMAIN-SUFFIX,gridsumdissector.com
+DOMAIN-SUFFIX,inmobicdn.net
+DOMAIN-SUFFIX,irs01.com
+DOMAIN-SUFFIX,popin.cc
+DOMAIN-SUFFIX,rayjump.com
+DOMAIN-SUFFIX,sdk.inmobi.com
+DOMAIN-SUFFIX,smaato.net
+DOMAIN-SUFFIX,smartadserver.com
+DOMAIN-SUFFIX,talkingdata.net
+DOMAIN-SUFFIX,tanx.com
+DOMAIN-SUFFIX,trafficjunky.net
+DOMAIN-SUFFIX,tuia.cn
+DOMAIN-SUFFIX,vungle.com
+DOMAIN-SUFFIX,w.inmobi.com
+DOMAIN-SUFFIX,xdrig.com
+DOMAIN-WILDCARD,smetrics.*.*

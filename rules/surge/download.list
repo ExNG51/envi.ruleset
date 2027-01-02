@@ -1,0 +1,19 @@
+# Domestic distribution and official campus mirrors | 2027-01-02
+DOMAIN,alibaba.cdn.steampipe.steamcontent.com
+DOMAIN,xz.pphimalayanrt.com
+DOMAIN,assets1.xboxlive.cn
+DOMAIN,assets2.xboxlive.cn
+DOMAIN,cn.download.nvidia.com
+DOMAIN-SUFFIX,steam.clngaa.com
+DOMAIN-SUFFIX,steam.ksyna.com
+DOMAIN-SUFFIX,wmsjsteam.com
+DOMAIN-SUFFIX,dl.bscstorage.net
+DOMAIN-SUFFIX,dl.eccdnx.com
+DOMAIN-SUFFIX,dl.pinyuncloud.com
+DOMAIN,mirrors.tuna.tsinghua.edu.cn
+DOMAIN,mirrors.ustc.edu.cn
+DOMAIN,mirrors.sjtug.sjtu.edu.cn
+DOMAIN,mirrors.zju.edu.cn
+DOMAIN,mirrors.bfsu.edu.cn
+DOMAIN,mirrors.hit.edu.cn
+DOMAIN,mirrors.cernet.edu.cn

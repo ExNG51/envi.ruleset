@@ -40,6 +40,8 @@ scope 只允许下表十项，选择能覆盖变更的最具体模块。
 | `ddns` | Cloudflare DDNS 安装与同步 |
 | `ebpf` | TCP 指纹管理脚本、eBPF 源码与构建产物 |
 
+`cdn-stable` 的自动整包提交用 `repo`，`main` 的 `rules` 提交仍须在 subject 点名文件。
+
 ### 常用写法
 
 ```text

@@ -1,0 +1,43 @@
+# Broker and Topstep application inventory | 2027-01-02
+# @root broker.list Broker
+DOMAIN-SUFFIX,oanda.com
+DOMAIN-KEYWORD,fxserver
+DOMAIN-KEYWORD,fxTrade
+DOMAIN-KEYWORD,oanda
+PROCESS-NAME,fxTrade
+PROCESS-NAME,OANDA
+USER-AGENT,fxTrade*
+USER-AGENT,OANDA*
+DOMAIN-SUFFIX,ibkr.com
+DOMAIN-SUFFIX,ibllc.com
+DOMAIN-SUFFIX,ibllc.com.cn
+DOMAIN-SUFFIX,interactivebrokers.com
+PROCESS-NAME,IBKR*
+USER-AGENT,IBKR*
+DOMAIN-SUFFIX,tradingview.com
+DOMAIN-SUFFIX,chasingreturns.com
+DOMAIN-SUFFIX,content.mql5.com
+DOMAIN-SUFFIX,metatrader4.com
+DOMAIN-SUFFIX,mktomma.com
+DOMAIN-SUFFIX,tradovate.com
+DOMAIN-SUFFIX,tradovateapi.com
+DOMAIN-SUFFIX,capital.com
+DOMAIN-SUFFIX,cityindex.com.sg
+DOMAIN-SUFFIX,cmcmarkets.com
+DOMAIN-SUFFIX,forex.com
+DOMAIN-SUFFIX,fxcm.com
+DOMAIN-SUFFIX,home.saxo
+DOMAIN-SUFFIX,icmarkets.com
+DOMAIN-SUFFIX,ig.com
+DOMAIN-SUFFIX,longbridge.hk
+DOMAIN-SUFFIX,robinhood.com
+DOMAIN-SUFFIX,apextraderfunding.com
+DOMAIN-SUFFIX,bitfrog.io
+DOMAIN,s0.myaqi.cn
+DOMAIN-SUFFIX,bloomberg.com
+DOMAIN-SUFFIX,dowjones.io
+DOMAIN-SUFFIX,refinitiv.com
+# @root topstep.list Topstep
+DOMAIN-SUFFIX,topstep.com
+DOMAIN-SUFFIX,topstepx.com
+DOMAIN-SUFFIX,topsteptrader.com

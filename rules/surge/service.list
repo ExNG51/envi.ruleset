@@ -1,0 +1,115 @@
+# Service endpoints and product portals | 2027-01-02
+# @root livestream.list 01
+DOMAIN,lf16-effectcdn.byteeffecttos-g.com
+DOMAIN,lf16-pkgcdn.pitaya-clientai.com
+DOMAIN,trae-api-sg.mchost.guru
+# @root service.list 02
+DOMAIN-SUFFIX,4kdownload.com
+# @root - 03
+DOMAIN-SUFFIX,about.netflix.com
+DOMAIN-SUFFIX,ads.spotify.com
+# @root service.list 04
+DOMAIN-SUFFIX,aihubmix.com
+# @root - 05
+DOMAIN-SUFFIX,artists.spotify.com
+# @root service.list 06
+DOMAIN-SUFFIX,bagevm.com
+DOMAIN-SUFFIX,bitsum.com
+# @root - 07
+DOMAIN-SUFFIX,blog.twitch.tv
+# @root service.list 08
+DOMAIN-SUFFIX,boil.network
+# @root - 09
+DOMAIN-SUFFIX,business.tiktok.com
+# @root service.list 10
+DOMAIN-SUFFIX,caddyserver.com
+# @root livestream.list 11
+DOMAIN-SUFFIX,capcut.com
+# @root - 12
+DOMAIN-SUFFIX,capcutapi.com
+DOMAIN-SUFFIX,capcutapi.us
+DOMAIN-SUFFIX,capcutcdn-us.com
+DOMAIN-SUFFIX,capcutstatic.com
+DOMAIN-SUFFIX,careers.bbc.co.uk
+DOMAIN-SUFFIX,careers.tiktok.com
+# @root service.list 13
+DOMAIN-SUFFIX,cryptomator.org
+DOMAIN-SUFFIX,debian.org
+# @root - 14
+DOMAIN-SUFFIX,dev.twitch.tv
+DOMAIN-SUFFIX,developer.spotify.com
+DOMAIN-SUFFIX,developers.tiktok.com
+# @root service.list 15
+DOMAIN-SUFFIX,dmit.io
+DOMAIN-SUFFIX,docker.com
+DOMAIN-SUFFIX,docker.io
+DOMAIN-SUFFIX,grafana.com
+# @root - 16
+DOMAIN-SUFFIX,help.twitch.tv
+# @root service.list 17
+DOMAIN-SUFFIX,home-assistant.io
+# @root - 18
+DOMAIN-SUFFIX,investors.spotify.com
+DOMAIN-SUFFIX,ir.netflix.net
+# @root service.list 19
+DOMAIN-SUFFIX,ixsystems.com
+# @root - 20
+DOMAIN-SUFFIX,jobs.netflix.com
+# @root service.list 21
+DOMAIN-SUFFIX,krill-ai.com
+DOMAIN-SUFFIX,lencr.org
+DOMAIN-SUFFIX,letsencrypt.org
+DOMAIN-SUFFIX,linuxserver.io
+# @root livestream.list 22
+DOMAIN-SUFFIX,marscode.com
+# @root - 23
+DOMAIN-SUFFIX,media.netflix.com
+# @root service.list 24
+DOMAIN-SUFFIX,mesl.cloud
+DOMAIN-SUFFIX,misaka.io
+DOMAIN-SUFFIX,myqnap.org
+DOMAIN-SUFFIX,myqnapcloud.com
+DOMAIN-SUFFIX,myqnapcloud.io
+DOMAIN-SUFFIX,nabu.casa
+DOMAIN-SUFFIX,netlify.com
+# @root - 25
+DOMAIN-SUFFIX,newsroom.spotify.com
+DOMAIN-SUFFIX,newsroom.tiktok.com
+# @root service.list 26
+DOMAIN-SUFFIX,nssurge.com
+DOMAIN-SUFFIX,openrouter.ai
+DOMAIN-SUFFIX,openwrt.org
+DOMAIN-SUFFIX,pfsense.org
+# @root - 27
+DOMAIN-SUFFIX,press.hulu.com
+# @root service.list 28
+DOMAIN-SUFFIX,prometheus.io
+DOMAIN-SUFFIX,proxmox.com
+DOMAIN-SUFFIX,qnap.com
+DOMAIN-SUFFIX,railway.com
+DOMAIN-SUFFIX,realvnc.com
+DOMAIN-SUFFIX,revenuecat.com
+# @root - 29
+DOMAIN-SUFFIX,shop.bbc.com
+DOMAIN-SUFFIX,shop.pbs.org
+DOMAIN-SUFFIX,shop.tiktok.com
+# @root service.list 30
+DOMAIN-SUFFIX,speedypage.com
+DOMAIN-SUFFIX,tailscale.com
+DOMAIN-SUFFIX,tailscale.io
+DOMAIN-SUFFIX,talkatone.com
+DOMAIN-SUFFIX,ticktick.com
+DOMAIN-SUFFIX,tktn.be
+# @root livestream.list 31
+DOMAIN-SUFFIX,trae.ai
+# @root service.list 32
+DOMAIN-SUFFIX,traefik.io
+DOMAIN-SUFFIX,truenas.com
+DOMAIN-SUFFIX,tuta.com
+DOMAIN-SUFFIX,vnc.com
+DOMAIN-SUFFIX,vps.hosting
+DOMAIN-SUFFIX,y-too.com
+DOMAIN-SUFFIX,zeabur.com
+# @root - 33
+DOMAIN-WILDCARD,*.seller*.tiktok.com
+DOMAIN-WILDCARD,seller*.tiktok.com

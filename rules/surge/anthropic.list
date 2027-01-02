@@ -1,0 +1,29 @@
+# Anthropic client networks and application hosts | 2027-01-02
+DOMAIN-SUFFIX,anthropic.com
+DOMAIN-SUFFIX,claude.ai
+DOMAIN-SUFFIX,claude.com
+DOMAIN-SUFFIX,clau.de
+DOMAIN-SUFFIX,claudemcpclient.com
+DOMAIN-SUFFIX,claudemcpcontent.com
+DOMAIN-SUFFIX,claudeusercontent.com
+DOMAIN-SUFFIX,statsigapi.net
+DOMAIN,servd-anthropic-website.b-cdn.net
+DOMAIN,anthropic.com.cdn.cloudflare.net
+DOMAIN,anthropic.auth0.com
+# @v3-only-start
+DOMAIN,o1158394.ingest.us.sentry.io
+# @v3-only-end
+DOMAIN,cdn.usefathom.com
+# @v3-only-start
+IP-CIDR,153.61.224.0/22,no-resolve
+# @v3-only-end
+IP-CIDR,160.79.104.0/21,no-resolve
+IP-CIDR6,2607:6bc0::/32,no-resolve
+IP-ASN,399358,no-resolve
+# @v2-only DOMAIN,anthropic-com.ghost.io
+# @v2-only DOMAIN-SUFFIX,sentry.io
+# @v2-only DOMAIN,browser-intake-us5-datadoghq.com
+# @v2-only DOMAIN-KEYWORD,datadog
+# @v2-only DOMAIN-KEYWORD,sift
+# @v2-only DOMAIN-SUFFIX,intercom.io
+# @v2-only DOMAIN-SUFFIX,intercomcdn.com

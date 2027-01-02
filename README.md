@@ -6,7 +6,13 @@
 
 ## 规则集（`*.list`）
 
-全部规则集均手工维护，采用 Surge 原生 `RULE-SET` 格式。部分列表包含 `USER-AGENT`、`PROCESS-NAME`、`IP-ASN` 或 `no-resolve` 选项，**不承诺对 Clash/Mihomo 等其他代理引擎全量兼容**。
+`main` 上的 [rules/surge/](rules/surge/) 是一方规则的唯一编辑入口，含 17 个主集和 `patches/` 下 20 个补丁。根目录 13 份列表由此导出，勿直接编辑。工作流逐字节核对镜像。
+
+- `trade.list` 由 `# @root` 标明 Broker 与 Topstep 分区。排序后的 `service.list` 同样按标记导出原 48 项，`-` 表示仅在新配方使用。
+- `livestream.list`、`douyin.list`、`anthropic.list` 用 `# @v2-only <rule>` 保留旧入口，成对的 `# @v3-only-start` 和 `# @v3-only-end` 之间只放新配方规则。直播根表还从 Service 分区导出六项旧入口。指令严格使用单个空格。
+- `# @surge-only Surge.tpl` 后的客户端 UA 只用于完整版 Surge。其余 7 份根镜像与对应主集逐字节一致。
+
+未来孤儿分支 `cdn-stable` 只交付按版本生成的 Surge 与 Mihomo 规则、元数据和许可材料，按各输入分别注明来源、改动及分发条件，不继承 `main` 的脚本或历史。当前根目录规则采用 Surge 原生 `RULE-SET` 格式。部分列表包含 `USER-AGENT`、`PROCESS-NAME`、`IP-ASN` 或 `no-resolve` 选项，**不承诺对 Clash/Mihomo 等其他代理引擎全量兼容**。
 
 | 文件 | 适用场景 / 分组 | 特殊规则提示 |
 | --- | --- | --- |
@@ -27,8 +33,8 @@
 Raw URL 模板与 Surge `RULE-SET` 引用示例（生产订阅如需防范上游变动，可将 `main` 替换为具体 commit SHA）：
 
 ```ini
-# Raw URL: https://raw.githubusercontent.com/ExNG51/envi.ruleset/main/<name>.list
-RULE-SET,https://raw.githubusercontent.com/ExNG51/envi.ruleset/main/anthropic.list,PROXY
+# Raw URL: https://raw.githubusercontent.com/ExNG51/envi-ruleset/main/<name>.list
+RULE-SET,https://raw.githubusercontent.com/ExNG51/envi-ruleset/main/anthropic.list,PROXY
 ```
 
 ## Surge 模块（`Surge/`）
@@ -78,12 +84,14 @@ bash tests/vps/test_snell_manager_ui.sh
 
 GitHub Actions 工作流边界：
 
-- [root-regression.yml](.github/workflows/root-regression.yml)：监听 `vps/snell-manager.sh`、`vps/debian-security-maintain.sh`、`tests/**` 及自身变更，运行仓库级回归测试。
+- [root-regression.yml](.github/workflows/root-regression.yml)：监听 `vps/snell-manager.sh`、`vps/debian-security-maintain.sh`、`tests/**`、`vps/install_cloudflare_ddns.sh`、`rules/surge/**`、根 `*.list` 及自身变更，运行回归测试、DDNS 守卫与镜像比对。
 - [sing-box.yml](.github/workflows/sing-box.yml)：监听 `vps/sing-box/**` 及自身变更，运行子项目测试；当 `main` 分支中 `sing-box.sh` 的 `is_sh_ver` 对应标签与 Release 尚未发布时，自动打包 `code.tar.gz`（排除测试目录与临时迁移脚本）并发布 `sing-box-v<版本号>`。
 
 提交信息规范与本地验证钩子（`.githooks/commit-msg`）见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 许可与免责声明
+
+`main` 按路径分别授权。`vps/sing-box/` 为 GPL-3.0，`vps/ebpf/` 为 GPL-2.0。`vps/tcp-fp-macos-manager.sh` 管理脚本本身为 All Rights Reserved，其中嵌入的 `tcp_fp_macos.o` 按 GPL-2.0 分发。已标明 MIT 的脚本保留原版权声明与许可。未另行授权的一方内容为 All Rights Reserved，公开可读不代表获准再分发。
 
 - **`vps/sing-box/`**：衍生自 `233boy/sing-box`，独立按 [GNU GPL v3.0](vps/sing-box/LICENSE) 分发；仓库其余组件未通过 `source` 加载或链接 `vps/sing-box/src/*.sh`。
 - **`vps/ebpf/` 与内嵌字节码**：[vps/ebpf/tcp_fp_macos.c](vps/ebpf/tcp_fp_macos.c)、[vps/ebpf/build.sh](vps/ebpf/build.sh) 及编译产物 [vps/ebpf/tcp_fp_macos.o](vps/ebpf/tcp_fp_macos.o)（含内嵌于 [vps/tcp-fp-macos-manager.sh](vps/tcp-fp-macos-manager.sh) 中的预编译 eBPF 字节码）按 [GNU GPL v2.0](vps/ebpf/LICENSE) 许可。

@@ -1,0 +1,7 @@
+# NTP endpoint review | 2027-01-02
+DOMAIN-SUFFIX,ntp.aliyun.com
+DOMAIN-SUFFIX,ntp.tencent.com
+DOMAIN-SUFFIX,time.pool.aliyun.com
+DOMAIN-SUFFIX,ntp.ntsc.ac.cn
+DOMAIN-SUFFIX,ntp.sjtu.edu.cn
+DOMAIN-WILDCARD,ntp*.cloud.aliyuncs.com

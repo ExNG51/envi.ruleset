@@ -1,4 +1,4 @@
-# > OANDA
+# Generated from rules/surge/ | 2027-01-02
 DOMAIN-SUFFIX,oanda.com
 DOMAIN-KEYWORD,fxserver
 DOMAIN-KEYWORD,fxTrade
@@ -7,30 +7,19 @@ PROCESS-NAME,fxTrade
 PROCESS-NAME,OANDA
 USER-AGENT,fxTrade*
 USER-AGENT,OANDA*
-
-# > IBKR
 DOMAIN-SUFFIX,ibkr.com
 DOMAIN-SUFFIX,ibllc.com
 DOMAIN-SUFFIX,ibllc.com.cn
 DOMAIN-SUFFIX,interactivebrokers.com
-DOMAIN-SUFFIX,usfarm.nj
-DOMAIN-SUFFIX,usfuture.nj
-DOMAIN-SUFFIX,ushmds.nj
 PROCESS-NAME,IBKR*
 USER-AGENT,IBKR*
-
-# > TradingView
 DOMAIN-SUFFIX,tradingview.com
-
-# > Trading Platforms & Tools
 DOMAIN-SUFFIX,chasingreturns.com
 DOMAIN-SUFFIX,content.mql5.com
 DOMAIN-SUFFIX,metatrader4.com
 DOMAIN-SUFFIX,mktomma.com
 DOMAIN-SUFFIX,tradovate.com
 DOMAIN-SUFFIX,tradovateapi.com
-
-# > Retail Brokers
 DOMAIN-SUFFIX,capital.com
 DOMAIN-SUFFIX,cityindex.com.sg
 DOMAIN-SUFFIX,cmcmarkets.com
@@ -41,16 +30,9 @@ DOMAIN-SUFFIX,icmarkets.com
 DOMAIN-SUFFIX,ig.com
 DOMAIN-SUFFIX,longbridge.hk
 DOMAIN-SUFFIX,robinhood.com
-
-# > Prop Trading & Evaluation
 DOMAIN-SUFFIX,apextraderfunding.com
 DOMAIN-SUFFIX,bitfrog.io
 DOMAIN,s0.myaqi.cn
-
-# > Market Data & Research
 DOMAIN-SUFFIX,bloomberg.com
 DOMAIN-SUFFIX,dowjones.io
 DOMAIN-SUFFIX,refinitiv.com
-
-# > Supporting Services
-DOMAIN-SUFFIX,sentry.io

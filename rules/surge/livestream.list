@@ -1,0 +1,90 @@
+# TikTok and Bigo media review | 2027-01-02
+DOMAIN-SUFFIX,tiktok.com
+DOMAIN-SUFFIX,tiktokv.com
+DOMAIN-SUFFIX,tiktokv.us
+DOMAIN-SUFFIX,bytedapm.com
+DOMAIN-SUFFIX,byteintlapi.com
+DOMAIN-SUFFIX,byteoversea.net
+DOMAIN-SUFFIX,ibyteimg.com
+DOMAIN-SUFFIX,sgpstatp.com
+# @v3-only-start
+DOMAIN-SUFFIX,tiktok-row.net
+DOMAIN-SUFFIX,tiktokcdn-eu.com
+# @v3-only-end
+DOMAIN-SUFFIX,tiktokcdn-us.com
+# @v3-only-start
+DOMAIN-SUFFIX,tiktokcdn-us.com.edgesuite.net
+# @v3-only-end
+DOMAIN-SUFFIX,tiktokcdn.com
+# @v3-only-start
+DOMAIN-SUFFIX,tiktokcdn.com.akamaized.net
+DOMAIN-SUFFIX,tiktokcdn.com.edgesuite.net
+# @v3-only-end
+DOMAIN-SUFFIX,tiktokd.net
+DOMAIN-SUFFIX,tiktokd.org
+# @v3-only-start
+DOMAIN-SUFFIX,tiktokeu-cdn.com
+DOMAIN-SUFFIX,tiktokrow-cdn.com
+DOMAIN-SUFFIX,tiktokstaticb.com
+DOMAIN-SUFFIX,tiktokv.com.edgekey.net
+DOMAIN-SUFFIX,tiktokv.com.edgesuite.net
+DOMAIN-SUFFIX,tiktokv.eu
+DOMAIN-SUFFIX,tiktokvapp.com
+DOMAIN-SUFFIX,tiktokw.eu
+DOMAIN-SUFFIX,tiktokw.us
+# @v3-only-end
+DOMAIN-SUFFIX,tlivecdn.com
+# @v3-only-start
+DOMAIN-SUFFIX,ttcdn-us.com
+# @v3-only-end
+DOMAIN-SUFFIX,ttlivecdn.com
+# @v3-only-start
+DOMAIN-SUFFIX,ttoverseaus.net
+# @v3-only-end
+DOMAIN-SUFFIX,ttwebview.com
+DOMAIN-SUFFIX,ttwstatic.com
+DOMAIN,p16-tiktokcdn-com.akamaized.net
+# @v3-only-start
+DOMAIN,v16-tiktokcdn-com.akamaized.net
+# @v3-only-end
+DOMAIN-SUFFIX,tik-tokapi.com
+DOMAIN-SUFFIX,ibytedtos.com
+DOMAIN-SUFFIX,ipstatp.com
+DOMAIN-SUFFIX,isnssdk.com
+DOMAIN-SUFFIX,muscdn.com
+DOMAIN-SUFFIX,byteoversea.com
+DOMAIN-SUFFIX,bytegecko-i18n.com
+DOMAIN-SUFFIX,byteicdn.com
+DOMAIN-SUFFIX,ttoversea.net
+DOMAIN-SUFFIX,bigo.tv
+DOMAIN-SUFFIX,bigolive.tv
+DOMAIN-SUFFIX,bigovideo.tv
+DOMAIN-SUFFIX,bigo.sg
+# @v3-only-start
+IP-ASN,10122,no-resolve
+# @v3-only-end
+PROCESS-NAME,com.zhiliaoapp.musically
+USER-AGENT,TikTok*
+USER-AGENT,Bigo*
+USER-AGENT,BigoLive*
+# @v2-only DOMAIN-SUFFIX,musical.ly
+# @v2-only DOMAIN-SUFFIX,tiktokmusic.app
+# @v2-only DOMAIN-SUFFIX,vmt.com
+# @v2-only DOMAIN-SUFFIX,snssdk.com
+# @v2-only DOMAIN-SUFFIX,byteimg.com
+# @v2-only DOMAIN-SUFFIX,tiktokstatic.com
+# @v2-only DOMAIN-SUFFIX,bytepure.com
+# @v2-only DOMAIN-SUFFIX,bytebus.com
+# @v2-only DOMAIN-SUFFIX,bigoimg.com
+# @v2-only DOMAIN-SUFFIX,bigocdn.com
+# @v2-only DOMAIN-SUFFIX,bigopay.com
+# @v2-only DOMAIN-SUFFIX,imo.im
+# @v2-only DOMAIN-SUFFIX,yy.com
+# @v2-only DOMAIN-SUFFIX,joyy.sg
+# @v2-only DOMAIN-SUFFIX,joyy.com
+# @v2-only DOMAIN-SUFFIX,ymcdn.net
+# @v2-only DOMAIN-SUFFIX,yystatic.com
+# @v2-only IP-ASN,10122
+# @v2-only DOMAIN-KEYWORD,tiktok
+# @v2-only DOMAIN-KEYWORD,musical.ly
+# @v2-only DOMAIN-KEYWORD,bigo
